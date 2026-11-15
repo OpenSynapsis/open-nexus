@@ -45,6 +45,42 @@ pub struct Ipv6Fragment {
     pub span: Span,
 }
 
+/// IPv6 extension headers decoded generically: onx records their position
+/// and next header, not their content.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Ipv6ExtensionKind {
+    /// Hop-by-Hop Options, examined by every node on the path
+    HopByHop,
+    /// Routing, lists intermediate nodes to visit
+    Routing,
+    /// Destination Options, examined by the destination
+    DestinationOptions,
+}
+
+impl Ipv6ExtensionKind {
+    /// Returns the name of this extension header, for display
+    pub const fn name(self) -> &'static str {
+        match self {
+            Ipv6ExtensionKind::HopByHop => "IPv6 Hop-by-Hop",
+            Ipv6ExtensionKind::Routing => "IPv6 Routing",
+            Ipv6ExtensionKind::DestinationOptions => "IPv6 Destination Options",
+        }
+    }
+}
+
+/// An IPv6 extension header decoded generically (see [`Ipv6ExtensionKind`])
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ipv6Extension {
+    /// Which extension header this is
+    pub kind: Ipv6ExtensionKind,
+    /// Header that follows
+    pub next_header: IpProtocol,
+    /// Position of the header in the raw packet
+    pub span: Span,
+}
+
 impl Ipv6 {
     /// Length of the IPv6 fixed header, in bytes
     const LEN: u32 = 40;
@@ -243,5 +279,16 @@ mod tests {
             Ipv6Fragment::decode(&fragment_header(17, 0, true)[..7], 0),
             Err(Stop::Truncated(HeaderKind::Ipv6Fragment))
         );
+    }
+
+    #[test]
+    fn name_consistency() {
+        for (kind, protocol) in [
+            (Ipv6ExtensionKind::HopByHop, IpProtocol::IPV6_HOPOPT),
+            (Ipv6ExtensionKind::Routing, IpProtocol::IPV6_ROUTE),
+            (Ipv6ExtensionKind::DestinationOptions, IpProtocol::IPV6_OPTS),
+        ] {
+            assert_eq!(kind.name(), protocol.to_string())
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::fmt;
 use crate::protocols::{
     ethernet::Ethernet,
     ipv4::Ipv4,
-    ipv6::{Ipv6, Ipv6Fragment},
+    ipv6::{Ipv6, Ipv6Extension, Ipv6ExtensionKind, Ipv6Fragment},
     Span,
 };
 
@@ -22,6 +22,7 @@ pub enum Header {
     Ipv4(Ipv4),
     Ipv6(Ipv6),
     Ipv6Fragment(Ipv6Fragment),
+    Ipv6Extension(Ipv6Extension),
 }
 
 impl Header {
@@ -32,6 +33,7 @@ impl Header {
             Header::Ipv4(_) => HeaderKind::Ipv4,
             Header::Ipv6(_) => HeaderKind::Ipv6,
             Header::Ipv6Fragment(_) => HeaderKind::Ipv6Fragment,
+            Header::Ipv6Extension(ipv6_extension) => HeaderKind::Ipv6Extension(ipv6_extension.kind),
         }
     }
 
@@ -42,6 +44,7 @@ impl Header {
             Header::Ipv4(ipv4) => ipv4.span,
             Header::Ipv6(ipv6) => ipv6.span,
             Header::Ipv6Fragment(ipv6_fragment) => ipv6_fragment.span,
+            Header::Ipv6Extension(ipv6_extension) => ipv6_extension.span,
         }
     }
 }
@@ -54,6 +57,7 @@ pub enum HeaderKind {
     Ipv4,
     Ipv6,
     Ipv6Fragment,
+    Ipv6Extension(Ipv6ExtensionKind),
     Tcp,
     Udp,
     Icmpv4,
@@ -71,6 +75,7 @@ impl fmt::Display for HeaderKind {
             HeaderKind::Icmpv4 => "ICMPv4",
             HeaderKind::Icmpv6 => "ICMPv6",
             HeaderKind::Ipv6Fragment => "IPv6 Fragment",
+            HeaderKind::Ipv6Extension(ipv6_extension_kind) => ipv6_extension_kind.name(),
         };
         f.write_str(name)
     }
@@ -138,5 +143,22 @@ mod tests {
 
         assert_eq!(header.kind(), HeaderKind::Ipv6Fragment);
         assert_eq!(header.span(), Span::new(54, 8));
+    }
+
+    #[test]
+    fn kind_and_span_of_ipv6_extension() {
+        // Hop-by-Hop with a Router Alert option, as carried by MLD
+        let header = Header::Ipv6Extension(Ipv6Extension {
+            kind: Ipv6ExtensionKind::HopByHop,
+            next_header: IpProtocol::ICMPV6,
+            span: Span::new(54, 8),
+        });
+
+        assert_eq!(
+            header.kind(),
+            HeaderKind::Ipv6Extension(Ipv6ExtensionKind::HopByHop)
+        );
+        assert_eq!(header.span(), Span::new(54, 8));
+        assert_eq!(header.kind().to_string(), "IPv6 Hop-by-Hop");
     }
 }
