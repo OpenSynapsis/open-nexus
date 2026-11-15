@@ -6,7 +6,7 @@ use crate::core::packet::{LinkType, RawPacket};
 use crate::protocols::{
     next::Next,
     packet::{Packet, MAX_DEPTH},
-    EtherType, Ethernet, Header, Ipv4, Ipv6, Stop,
+    EtherType, Ethernet, Header, IpProtocol, Ipv4, Ipv6, Ipv6Fragment, Stop,
 };
 
 impl RawPacket {
@@ -43,6 +43,9 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
             }
             Next::EtherType(EtherType::IPV6) => {
                 as_header(Ipv6::decode(bytes, offset), Header::Ipv6)
+            }
+            Next::Ipv6Extension(IpProtocol::IPV6_FRAG) => {
+                as_header(Ipv6Fragment::decode(bytes, offset), Header::Ipv6Fragment)
             }
             // Fallbacks
             Next::Link(other_linktype) => {
@@ -107,6 +110,55 @@ mod tests {
 
     fn kinds(headers: &[Header]) -> Vec<HeaderKind> {
         headers.iter().map(Header::kind).collect()
+    }
+
+    /// Ethernet header, IPv6 header (next header: Fragment), then an IPv6
+    /// Fragment header carrying UDP at the given fragment offset
+    fn ethernet_ipv6_fragment(offset: u16) -> Vec<u8> {
+        let mut bytes = vec![0xff; 6];
+        bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
+        bytes.extend_from_slice(&[0x86, 0xdd]);
+        // IPv6: version 6, payload length 16, next header 44 (Fragment)
+        bytes.extend_from_slice(&[0x60, 0, 0, 0, 0, 16, 44, 64]);
+        bytes.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        bytes.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+        // Fragment: next header 17 (UDP), offset, More Fragments set
+        bytes.extend_from_slice(&[17, 0]);
+        bytes.extend_from_slice(&((offset << 3) | 1).to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 1]);
+        // 8 bytes of payload
+        bytes.extend_from_slice(&[0; 8]);
+        bytes
+    }
+
+    #[test]
+    fn first_ipv6_fragment_continues_to_the_transport() {
+        let (headers, stopped) = dissect(&ethernet_ipv6_fragment(0), LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![
+                HeaderKind::Ethernet,
+                HeaderKind::Ipv6,
+                HeaderKind::Ipv6Fragment
+            ]
+        );
+        assert_eq!(stopped, Some(Stop::UnsupportedIpProtocol(IpProtocol::UDP)));
+    }
+
+    #[test]
+    fn non_first_ipv6_fragment_ends_normally() {
+        let (headers, stopped) = dissect(&ethernet_ipv6_fragment(1), LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![
+                HeaderKind::Ethernet,
+                HeaderKind::Ipv6,
+                HeaderKind::Ipv6Fragment
+            ]
+        );
+        assert_eq!(stopped, None);
     }
 
     #[test]

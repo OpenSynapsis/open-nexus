@@ -2,7 +2,7 @@
 
 use std::net::Ipv6Addr;
 
-use etherparse::{err::ipv6::HeaderSliceError, Ipv6HeaderSlice};
+use etherparse::{err::ipv6::HeaderSliceError, Ipv6FragmentHeaderSlice, Ipv6HeaderSlice};
 
 use crate::protocols::{fragment::Fragment, next::Next, HeaderKind, IpProtocol, Span, Stop};
 
@@ -54,9 +54,6 @@ impl Ipv6 {
     /// `bytes` starts at the header; `offset` is its position in the raw
     /// packet.
     pub(crate) fn decode(bytes: &[u8], offset: u32) -> Result<(Ipv6, Next), Stop> {
-        // TODO(me): same moves as `Ipv4::decode`, without the fragment and
-        // with a fixed length. The flow label is wrapped by etherparse, like
-        // the fragment offset was. Use `next_after` for the `Next`.
         let header_slice = Ipv6HeaderSlice::from_slice(bytes).map_err(|error| match error {
             HeaderSliceError::Len(_) => Stop::Truncated(HeaderKind::Ipv6),
             HeaderSliceError::Content(_) => Stop::Malformed(HeaderKind::Ipv6),
@@ -74,6 +71,42 @@ impl Ipv6 {
         };
 
         Ok((ipv6, next_after(next_header)))
+    }
+}
+
+impl Ipv6Fragment {
+    /// Length of the Fragment extension header, in bytes
+    const LEN: u32 = 8;
+
+    /// Decode an IPv6 Fragment extension header.
+    ///
+    /// `bytes` starts at the header; `offset` is its position in the raw
+    /// packet. A non-first fragment ends decoding, as for IPv4.
+    pub(crate) fn decode(bytes: &[u8], offset: u32) -> Result<(Ipv6Fragment, Next), Stop> {
+        let header_slice = Ipv6FragmentHeaderSlice::from_slice(bytes)
+            .map_err(|_| Stop::Truncated(HeaderKind::Ipv6Fragment))?;
+
+        let next_header = IpProtocol::from(header_slice.next_header().0);
+
+        let fragment = Fragment::new(
+            header_slice.fragment_offset().value(),
+            header_slice.more_fragments(),
+        );
+
+        let ipv6_fragment = Ipv6Fragment {
+            next_header,
+            fragment,
+            identification: header_slice.identification(),
+            span: Span::new(offset, Ipv6Fragment::LEN),
+        };
+
+        let next_proto = if fragment.is_first() {
+            next_after(next_header)
+        } else {
+            Next::End
+        };
+
+        Ok((ipv6_fragment, next_proto))
     }
 }
 
@@ -164,6 +197,51 @@ mod tests {
         assert_eq!(
             next_after(IpProtocol::from(47)),
             Next::IpProtocol(IpProtocol::from(47))
+        );
+    }
+
+    /// 8-byte Fragment header with the given fragment offset (8-byte units)
+    /// and More Fragments flag, identification 0x12345678
+    fn fragment_header(next_header: u8, offset: u16, more_fragments: bool) -> Vec<u8> {
+        let offset_and_flag = (offset << 3) | u16::from(more_fragments);
+        let mut bytes = vec![next_header, 0];
+        bytes.extend_from_slice(&offset_and_flag.to_be_bytes());
+        bytes.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn decode_first_fragment() {
+        let (header, next) = Ipv6Fragment::decode(&fragment_header(17, 0, true), 54).unwrap();
+
+        assert_eq!(header.next_header, IpProtocol::UDP);
+        assert_eq!(header.fragment, Fragment::new(0, true));
+        assert_eq!(header.identification, 0x1234_5678);
+        assert_eq!(header.span, Span::new(54, 8));
+        assert_eq!(next, Next::IpProtocol(IpProtocol::UDP));
+    }
+
+    #[test]
+    fn first_fragment_can_be_followed_by_an_extension() {
+        // Destination Options may follow the Fragment header (RFC 8200 4.1)
+        let (_, next) = Ipv6Fragment::decode(&fragment_header(60, 0, true), 0).unwrap();
+
+        assert_eq!(next, Next::Ipv6Extension(IpProtocol::IPV6_OPTS));
+    }
+
+    #[test]
+    fn non_first_fragment_ends_decoding() {
+        let (header, next) = Ipv6Fragment::decode(&fragment_header(17, 185, false), 0).unwrap();
+
+        assert_eq!(header.fragment, Fragment::new(185, false));
+        assert_eq!(next, Next::End);
+    }
+
+    #[test]
+    fn decode_truncated_fragment() {
+        assert_eq!(
+            Ipv6Fragment::decode(&fragment_header(17, 0, true)[..7], 0),
+            Err(Stop::Truncated(HeaderKind::Ipv6Fragment))
         );
     }
 }
