@@ -7,7 +7,7 @@ use crate::protocols::{
     next::Next,
     packet::{Packet, MAX_DEPTH},
     EtherType, Ethernet, Header, IpProtocol, Ipv4, Ipv6, Ipv6Extension, Ipv6ExtensionKind,
-    Ipv6Fragment, Stop, Udp,
+    Ipv6Fragment, Stop, Tcp, Udp,
 };
 
 impl RawPacket {
@@ -61,6 +61,7 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
                 Header::Ipv6Extension,
             ),
             Next::IpProtocol(IpProtocol::UDP) => as_header(Udp::decode(bytes, offset), Header::Udp),
+            Next::IpProtocol(IpProtocol::TCP) => as_header(Tcp::decode(bytes, offset), Header::Tcp),
             // Fallbacks
             Next::Link(other_linktype) => {
                 return (headers, Some(Stop::UnsupportedLinkType(other_linktype)))
@@ -223,6 +224,32 @@ mod tests {
             vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Udp]
         );
         assert_eq!(headers[2].span(), Span::new(34, 8));
+        assert_eq!(stopped, None);
+    }
+
+    /// Ethernet header, 20-byte IPv4 header carrying TCP, then a 20-byte
+    /// TCP header (ACK, no options, no payload)
+    fn ethernet_ipv4_tcp() -> Vec<u8> {
+        let mut bytes = ethernet_ipv4();
+        bytes.truncate(34); // drop the UDP header
+        bytes[17] = 40; // IPv4 total length: 20 + 20
+        bytes[23] = 6; // IPv4 protocol: TCP
+        bytes.extend_from_slice(&[0xc0, 0x00, 0x01, 0xbd]); // 49152 -> 445
+        bytes.extend_from_slice(&[0, 0, 0x03, 0xe8, 0, 0, 0x07, 0xd0]); // seq, ack
+        bytes.extend_from_slice(&[5 << 4, 0x10, 0xfa, 0xf0]); // data offset, ACK, window
+        bytes.extend_from_slice(&[0, 0, 0, 0]); // checksum, urgent pointer
+        bytes
+    }
+
+    #[test]
+    fn ipv4_tcp_ends_normally() {
+        let (headers, stopped) = dissect(&ethernet_ipv4_tcp(), LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Tcp]
+        );
+        assert_eq!(headers[2].span(), Span::new(34, 20));
         assert_eq!(stopped, None);
     }
 

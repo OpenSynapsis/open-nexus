@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     Options extension headers and continues with the header that follows
   - `Udp` header (`Header::Udp`); `RawPacket::decode()` decodes UDP and ends
     there: the payload is not decoded
+  - `Tcp` header (`Header::Tcp`), options included in its span but not
+    parsed; `RawPacket::decode()` decodes TCP and ends there
   - `TcpFlags` (`protocols`): the TCP control flags, combined with `|`,
     tested with `contains`, displayed as `SYN,ACK`
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,

@@ -30,5 +30,5 @@ pub use packet::{Packet, MAX_DEPTH};
 pub use span::Span;
 pub use stats::ProtocolStats;
 pub use stop::Stop;
-pub use tcp::TcpFlags;
+pub use tcp::{Tcp, TcpFlags};
 pub use udp::Udp;
