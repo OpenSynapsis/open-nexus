@@ -7,7 +7,7 @@ use crate::protocols::{
     next::Next,
     packet::{Packet, MAX_DEPTH},
     EtherType, Ethernet, Header, IpProtocol, Ipv4, Ipv6, Ipv6Extension, Ipv6ExtensionKind,
-    Ipv6Fragment, Stop,
+    Ipv6Fragment, Stop, Udp,
 };
 
 impl RawPacket {
@@ -60,6 +60,7 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
                 Ipv6Extension::decode(bytes, offset, Ipv6ExtensionKind::DestinationOptions),
                 Header::Ipv6Extension,
             ),
+            Next::IpProtocol(IpProtocol::UDP) => as_header(Udp::decode(bytes, offset), Header::Udp),
             // Fallbacks
             Next::Link(other_linktype) => {
                 return (headers, Some(Stop::UnsupportedLinkType(other_linktype)))
@@ -108,8 +109,8 @@ mod tests {
     use crate::protocols::{HeaderKind, IpProtocol, Span};
     use time::OffsetDateTime;
 
-    /// Ethernet header, then a 20-byte IPv4 header carrying UDP
-    /// (10.0.0.1 -> 10.0.0.2, not fragmented)
+    /// Ethernet header, 20-byte IPv4 header (10.0.0.1 -> 10.0.0.2, not
+    /// fragmented), then a UDP header with no payload
     fn ethernet_ipv4() -> Vec<u8> {
         let mut bytes = vec![0xff; 6];
         bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
@@ -118,6 +119,8 @@ mod tests {
             0x45, 0x00, 0x00, 28, 0x12, 0x34, 0x00, 0x00, 64, 17, 0, 0, //
             10, 0, 0, 1, 10, 0, 0, 2,
         ]);
+        // UDP: port 53000 -> 53, length 8, no checksum
+        bytes.extend_from_slice(&[0xcf, 0x08, 0, 53, 0, 8, 0, 0]);
         bytes
     }
 
@@ -126,7 +129,8 @@ mod tests {
     }
 
     /// Ethernet header, IPv6 header (next header: Fragment), then an IPv6
-    /// Fragment header carrying UDP at the given fragment offset
+    /// Fragment header carrying UDP at the given fragment offset; the
+    /// payload of the first fragment starts with a UDP header
     fn ethernet_ipv6_fragment(offset: u16) -> Vec<u8> {
         let mut bytes = vec![0xff; 6];
         bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
@@ -153,10 +157,11 @@ mod tests {
             vec![
                 HeaderKind::Ethernet,
                 HeaderKind::Ipv6,
-                HeaderKind::Ipv6Fragment
+                HeaderKind::Ipv6Fragment,
+                HeaderKind::Udp
             ]
         );
-        assert_eq!(stopped, Some(Stop::UnsupportedIpProtocol(IpProtocol::UDP)));
+        assert_eq!(stopped, None);
     }
 
     #[test]
@@ -210,14 +215,32 @@ mod tests {
     }
 
     #[test]
-    fn stops_on_unsupported_ip_protocol() {
+    fn ipv4_udp_ends_normally() {
         let (headers, stopped) = dissect(&ethernet_ipv4(), LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Udp]
+        );
+        assert_eq!(headers[2].span(), Span::new(34, 8));
+        assert_eq!(stopped, None);
+    }
+
+    #[test]
+    fn stops_on_unsupported_ip_protocol() {
+        let mut bytes = ethernet_ipv4();
+        bytes[23] = 47; // IPv4 protocol field: GRE
+
+        let (headers, stopped) = dissect(&bytes, LinkType::Ethernet);
 
         assert_eq!(
             kinds(&headers),
             vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
         );
-        assert_eq!(stopped, Some(Stop::UnsupportedIpProtocol(IpProtocol::UDP)));
+        assert_eq!(
+            stopped,
+            Some(Stop::UnsupportedIpProtocol(IpProtocol::from(47)))
+        );
     }
 
     #[test]
@@ -263,7 +286,7 @@ mod tests {
         assert_eq!(packet.original_len(), 1500);
         assert_eq!(
             kinds(packet.headers()),
-            vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Udp]
         );
     }
 }

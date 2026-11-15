@@ -6,6 +6,7 @@ use crate::protocols::{
     ethernet::Ethernet,
     ipv4::Ipv4,
     ipv6::{Ipv6, Ipv6Extension, Ipv6ExtensionKind, Ipv6Fragment},
+    udp::Udp,
     Span,
 };
 
@@ -23,6 +24,7 @@ pub enum Header {
     Ipv6(Ipv6),
     Ipv6Fragment(Ipv6Fragment),
     Ipv6Extension(Ipv6Extension),
+    Udp(Udp),
 }
 
 impl Header {
@@ -34,6 +36,7 @@ impl Header {
             Header::Ipv6(_) => HeaderKind::Ipv6,
             Header::Ipv6Fragment(_) => HeaderKind::Ipv6Fragment,
             Header::Ipv6Extension(ipv6_extension) => HeaderKind::Ipv6Extension(ipv6_extension.kind),
+            Header::Udp(_) => HeaderKind::Udp,
         }
     }
 
@@ -45,6 +48,7 @@ impl Header {
             Header::Ipv6(ipv6) => ipv6.span,
             Header::Ipv6Fragment(ipv6_fragment) => ipv6_fragment.span,
             Header::Ipv6Extension(ipv6_extension) => ipv6_extension.span,
+            Header::Udp(udp) => udp.span,
         }
     }
 }
@@ -160,5 +164,18 @@ mod tests {
         );
         assert_eq!(header.span(), Span::new(54, 8));
         assert_eq!(header.kind().to_string(), "IPv6 Hop-by-Hop");
+    }
+
+    #[test]
+    fn kind_and_span_of_udp() {
+        let header = Header::Udp(Udp {
+            source_port: 53000,
+            destination_port: 53,
+            length: 40,
+            span: Span::new(34, 8),
+        });
+
+        assert_eq!(header.kind(), HeaderKind::Udp);
+        assert_eq!(header.span(), Span::new(34, 8));
     }
 }

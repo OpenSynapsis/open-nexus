@@ -15,6 +15,7 @@ pub mod packet;
 pub mod span;
 pub mod stats;
 pub mod stop;
+pub mod udp;
 
 // Re-export commonly used types
 pub use ethernet::{Ethernet, MacAddr};
@@ -28,3 +29,4 @@ pub use packet::{Packet, MAX_DEPTH};
 pub use span::Span;
 pub use stats::ProtocolStats;
 pub use stop::Stop;
+pub use udp::Udp;
