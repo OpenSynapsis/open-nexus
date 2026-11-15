@@ -2,7 +2,9 @@
 
 use std::net::Ipv6Addr;
 
-use etherparse::{err::ipv6::HeaderSliceError, Ipv6FragmentHeaderSlice, Ipv6HeaderSlice};
+use etherparse::{
+    err::ipv6::HeaderSliceError, Ipv6FragmentHeaderSlice, Ipv6HeaderSlice, Ipv6RawExtHeaderSlice,
+};
 
 use crate::protocols::{fragment::Fragment, next::Next, HeaderKind, IpProtocol, Span, Stop};
 
@@ -143,6 +145,39 @@ impl Ipv6Fragment {
         };
 
         Ok((ipv6_fragment, next_proto))
+    }
+}
+
+impl Ipv6Extension {
+    /// Decode an IPv6 extension header of the given kind, without parsing
+    /// its content.
+    ///
+    /// `bytes` starts at the header; `offset` is its position in the raw
+    /// packet.
+    pub(crate) fn decode(
+        bytes: &[u8],
+        offset: u32,
+        kind: Ipv6ExtensionKind,
+    ) -> Result<(Ipv6Extension, Next), Stop> {
+        // Checks that `bytes` holds the whole header, as announced by its
+        // length field; `slice()` is then exactly the header
+        let header_slice = Ipv6RawExtHeaderSlice::from_slice(bytes)
+            .map_err(|_| Stop::Truncated(HeaderKind::Ipv6Extension(kind)))?;
+
+        let next_header = IpProtocol::from(header_slice.next_header().0);
+
+        // Hdr Ext Len (byte 1) counts 8-byte units after the first 8.
+        // Widened before `+ 1`: in u8, 255 + 1 overflows. The index is in
+        // bounds because `from_slice` checked at least 8 bytes.
+        let len: u32 = (u32::from(header_slice.slice()[1]) + 1) * 8;
+
+        let extension = Ipv6Extension {
+            kind,
+            next_header,
+            span: Span::new(offset, len),
+        };
+
+        Ok((extension, next_after(next_header)))
     }
 }
 
@@ -290,5 +325,69 @@ mod tests {
         ] {
             assert_eq!(kind.name(), protocol.to_string())
         }
+    }
+
+    /// Extension header with the given next header and Hdr Ext Len, padded
+    /// to its announced length: (hdr_ext_len + 1) * 8 bytes
+    fn extension_header(next_header: u8, hdr_ext_len: u8) -> Vec<u8> {
+        let mut bytes = vec![next_header, hdr_ext_len];
+        bytes.resize((usize::from(hdr_ext_len) + 1) * 8, 0);
+        bytes
+    }
+
+    #[test]
+    fn decode_extension() {
+        // Hop-by-Hop carrying ICMPv6, as for MLD
+        let (header, next) =
+            Ipv6Extension::decode(&extension_header(58, 0), 54, Ipv6ExtensionKind::HopByHop)
+                .unwrap();
+
+        assert_eq!(header.kind, Ipv6ExtensionKind::HopByHop);
+        assert_eq!(header.next_header, IpProtocol::ICMPV6);
+        assert_eq!(header.span, Span::new(54, 8));
+        assert_eq!(next, Next::IpProtocol(IpProtocol::ICMPV6));
+    }
+
+    #[test]
+    fn decode_extension_longer_than_8_bytes() {
+        let (header, _) = Ipv6Extension::decode(
+            &extension_header(6, 2),
+            0,
+            Ipv6ExtensionKind::DestinationOptions,
+        )
+        .unwrap();
+
+        assert_eq!(header.span, Span::new(0, 24));
+    }
+
+    #[test]
+    fn decode_longest_extension() {
+        let (header, _) =
+            Ipv6Extension::decode(&extension_header(6, 255), 0, Ipv6ExtensionKind::Routing)
+                .unwrap();
+
+        assert_eq!(header.span, Span::new(0, 2048));
+    }
+
+    #[test]
+    fn extension_can_be_followed_by_an_extension() {
+        let (_, next) =
+            Ipv6Extension::decode(&extension_header(43, 0), 0, Ipv6ExtensionKind::HopByHop)
+                .unwrap();
+
+        assert_eq!(next, Next::Ipv6Extension(IpProtocol::IPV6_ROUTE));
+    }
+
+    #[test]
+    fn decode_truncated_extension() {
+        // Announces 16 bytes, only 8 present
+        let bytes = &extension_header(6, 1)[..8];
+
+        assert_eq!(
+            Ipv6Extension::decode(bytes, 0, Ipv6ExtensionKind::Routing),
+            Err(Stop::Truncated(HeaderKind::Ipv6Extension(
+                Ipv6ExtensionKind::Routing
+            )))
+        );
     }
 }

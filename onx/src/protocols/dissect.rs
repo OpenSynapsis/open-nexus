@@ -6,7 +6,8 @@ use crate::core::packet::{LinkType, RawPacket};
 use crate::protocols::{
     next::Next,
     packet::{Packet, MAX_DEPTH},
-    EtherType, Ethernet, Header, IpProtocol, Ipv4, Ipv6, Ipv6Fragment, Stop,
+    EtherType, Ethernet, Header, IpProtocol, Ipv4, Ipv6, Ipv6Extension, Ipv6ExtensionKind,
+    Ipv6Fragment, Stop,
 };
 
 impl RawPacket {
@@ -47,6 +48,18 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
             Next::Ipv6Extension(IpProtocol::IPV6_FRAG) => {
                 as_header(Ipv6Fragment::decode(bytes, offset), Header::Ipv6Fragment)
             }
+            Next::Ipv6Extension(IpProtocol::IPV6_HOPOPT) => as_header(
+                Ipv6Extension::decode(bytes, offset, Ipv6ExtensionKind::HopByHop),
+                Header::Ipv6Extension,
+            ),
+            Next::Ipv6Extension(IpProtocol::IPV6_ROUTE) => as_header(
+                Ipv6Extension::decode(bytes, offset, Ipv6ExtensionKind::Routing),
+                Header::Ipv6Extension,
+            ),
+            Next::Ipv6Extension(IpProtocol::IPV6_OPTS) => as_header(
+                Ipv6Extension::decode(bytes, offset, Ipv6ExtensionKind::DestinationOptions),
+                Header::Ipv6Extension,
+            ),
             // Fallbacks
             Next::Link(other_linktype) => {
                 return (headers, Some(Stop::UnsupportedLinkType(other_linktype)))
@@ -92,7 +105,7 @@ fn as_header<T>(
 mod tests {
     use super::*;
     use crate::core::packet::PacketId;
-    use crate::protocols::{HeaderKind, IpProtocol};
+    use crate::protocols::{HeaderKind, IpProtocol, Span};
     use time::OffsetDateTime;
 
     /// Ethernet header, then a 20-byte IPv4 header carrying UDP
@@ -159,6 +172,41 @@ mod tests {
             ]
         );
         assert_eq!(stopped, None);
+    }
+
+    /// Ethernet header, IPv6 header (next header: Hop-by-Hop), then an
+    /// 8-byte Hop-by-Hop header with a Router Alert option carrying ICMPv6,
+    /// as for MLD
+    fn ethernet_ipv6_hop_by_hop() -> Vec<u8> {
+        let mut bytes = vec![0x33, 0x33, 0, 0, 0, 0x16];
+        bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
+        bytes.extend_from_slice(&[0x86, 0xdd]);
+        // IPv6: version 6, payload length 8, next header 0 (Hop-by-Hop)
+        bytes.extend_from_slice(&[0x60, 0, 0, 0, 0, 8, 0, 1]);
+        bytes.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        bytes.extend_from_slice(&[0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x16]);
+        // Hop-by-Hop: next header 58 (ICMPv6), length 0, Router Alert, PadN
+        bytes.extend_from_slice(&[58, 0, 0x05, 0x02, 0, 0, 0x01, 0x00]);
+        bytes
+    }
+
+    #[test]
+    fn ipv6_extension_continues_to_the_transport() {
+        let (headers, stopped) = dissect(&ethernet_ipv6_hop_by_hop(), LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![
+                HeaderKind::Ethernet,
+                HeaderKind::Ipv6,
+                HeaderKind::Ipv6Extension(Ipv6ExtensionKind::HopByHop)
+            ]
+        );
+        assert_eq!(headers[2].span(), Span::new(54, 8));
+        assert_eq!(
+            stopped,
+            Some(Stop::UnsupportedIpProtocol(IpProtocol::ICMPV6))
+        );
     }
 
     #[test]

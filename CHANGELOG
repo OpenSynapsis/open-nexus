@@ -37,8 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     a non-first fragment ends decoding normally, without a `Stop`
   - `Ipv6` header (`Header::Ipv6`): the fixed header; extension headers will be
     separate headers in the stack
-  - `RawPacket::decode()` decodes the IPv6 fixed header; extension headers are
-    reported as unsupported for now
+  - `RawPacket::decode()` decodes the IPv6 fixed header
   - `Ipv6Fragment` header (`Header::Ipv6Fragment`, `HeaderKind::Ipv6Fragment`):
     the IPv6 Fragment extension header
   - `RawPacket::decode()` decodes the IPv6 Fragment extension header; a
@@ -46,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `Ipv6Extension` header (`Header::Ipv6Extension`) and `Ipv6ExtensionKind`:
     Hop-by-Hop, Routing and Destination Options headers, located but not
     parsed; `HeaderKind::Ipv6Extension(kind)` counts them by kind
+  - `RawPacket::decode()` decodes the Hop-by-Hop, Routing and Destination
+    Options extension headers and continues with the header that follows
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in
