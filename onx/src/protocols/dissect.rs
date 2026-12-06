@@ -6,8 +6,8 @@ use crate::core::packet::{LinkType, RawPacket};
 use crate::protocols::{
     next::Next,
     packet::{Packet, MAX_DEPTH},
-    EtherType, Ethernet, Header, Icmpv4, IpProtocol, Ipv4, Ipv6, Ipv6Extension, Ipv6ExtensionKind,
-    Ipv6Fragment, Stop, Tcp, Udp,
+    EtherType, Ethernet, Header, Icmpv4, Icmpv6, IpProtocol, Ipv4, Ipv6, Ipv6Extension,
+    Ipv6ExtensionKind, Ipv6Fragment, Stop, Tcp, Udp,
 };
 
 impl RawPacket {
@@ -64,6 +64,9 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
             Next::IpProtocol(IpProtocol::TCP) => as_header(Tcp::decode(bytes, offset), Header::Tcp),
             Next::IpProtocol(IpProtocol::ICMP) => {
                 as_header(Icmpv4::decode(bytes, offset), Header::Icmpv4)
+            }
+            Next::IpProtocol(IpProtocol::ICMPV6) => {
+                as_header(Icmpv6::decode(bytes, offset), Header::Icmpv6)
             }
             // Fallbacks
             Next::Link(other_linktype) => {
@@ -184,18 +187,20 @@ mod tests {
     }
 
     /// Ethernet header, IPv6 header (next header: Hop-by-Hop), then an
-    /// 8-byte Hop-by-Hop header with a Router Alert option carrying ICMPv6,
-    /// as for MLD
+    /// 8-byte Hop-by-Hop header with a Router Alert option, then an MLDv2
+    /// Report header (ICMPv6), as sent by every IPv6 host joining a group
     fn ethernet_ipv6_hop_by_hop() -> Vec<u8> {
         let mut bytes = vec![0x33, 0x33, 0, 0, 0, 0x16];
         bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
         bytes.extend_from_slice(&[0x86, 0xdd]);
-        // IPv6: version 6, payload length 8, next header 0 (Hop-by-Hop)
-        bytes.extend_from_slice(&[0x60, 0, 0, 0, 0, 8, 0, 1]);
+        // IPv6: version 6, payload length 16, next header 0 (Hop-by-Hop)
+        bytes.extend_from_slice(&[0x60, 0, 0, 0, 0, 16, 0, 1]);
         bytes.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         bytes.extend_from_slice(&[0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x16]);
         // Hop-by-Hop: next header 58 (ICMPv6), length 0, Router Alert, PadN
         bytes.extend_from_slice(&[58, 0, 0x05, 0x02, 0, 0, 0x01, 0x00]);
+        // ICMPv6: type 143 (MLDv2 Report), code 0, no group record
+        bytes.extend_from_slice(&[143, 0, 0, 0, 0, 0, 0, 0]);
         bytes
     }
 
@@ -208,14 +213,13 @@ mod tests {
             vec![
                 HeaderKind::Ethernet,
                 HeaderKind::Ipv6,
-                HeaderKind::Ipv6Extension(Ipv6ExtensionKind::HopByHop)
+                HeaderKind::Ipv6Extension(Ipv6ExtensionKind::HopByHop),
+                HeaderKind::Icmpv6
             ]
         );
         assert_eq!(headers[2].span(), Span::new(54, 8));
-        assert_eq!(
-            stopped,
-            Some(Stop::UnsupportedIpProtocol(IpProtocol::ICMPV6))
-        );
+        assert_eq!(headers[3].span(), Span::new(62, 8));
+        assert_eq!(stopped, None);
     }
 
     #[test]

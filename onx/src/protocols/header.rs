@@ -5,6 +5,7 @@ use std::fmt;
 use crate::protocols::{
     ethernet::Ethernet,
     icmpv4::Icmpv4,
+    icmpv6::Icmpv6,
     ipv4::Ipv4,
     ipv6::{Ipv6, Ipv6Extension, Ipv6ExtensionKind, Ipv6Fragment},
     tcp::Tcp,
@@ -29,6 +30,7 @@ pub enum Header {
     Udp(Udp),
     Tcp(Tcp),
     Icmpv4(Icmpv4),
+    Icmpv6(Icmpv6),
 }
 
 impl Header {
@@ -43,6 +45,7 @@ impl Header {
             Header::Udp(_) => HeaderKind::Udp,
             Header::Tcp(_) => HeaderKind::Tcp,
             Header::Icmpv4(_) => HeaderKind::Icmpv4,
+            Header::Icmpv6(_) => HeaderKind::Icmpv6,
         }
     }
 
@@ -57,6 +60,7 @@ impl Header {
             Header::Udp(udp) => udp.span,
             Header::Tcp(tcp) => tcp.span,
             Header::Icmpv4(icmpv4) => icmpv4.span,
+            Header::Icmpv6(icmpv6) => icmpv6.span,
         }
     }
 }
@@ -99,7 +103,7 @@ mod tests {
 
     use super::*;
     use crate::protocols::{
-        ethernet::MacAddr, EtherType, Fragment, Icmpv4Type, IpProtocol, TcpFlags,
+        ethernet::MacAddr, EtherType, Fragment, Icmpv4Type, Icmpv6Type, IpProtocol, TcpFlags,
     };
 
     #[test]
@@ -215,5 +219,17 @@ mod tests {
 
         assert_eq!(header.kind(), HeaderKind::Icmpv4);
         assert_eq!(header.span(), Span::new(34, 8));
+    }
+
+    #[test]
+    fn kind_and_span_of_icmpv6() {
+        let header = Header::Icmpv6(Icmpv6 {
+            icmp_type: Icmpv6Type::NEIGHBOR_SOLICITATION,
+            code: 0,
+            span: Span::new(54, 8),
+        });
+
+        assert_eq!(header.kind(), HeaderKind::Icmpv6);
+        assert_eq!(header.span(), Span::new(54, 8));
     }
 }
