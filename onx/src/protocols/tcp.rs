@@ -40,7 +40,7 @@ impl Tcp {
             HeaderSliceError::Len(_) => Stop::Truncated(HeaderKind::Tcp),
             HeaderSliceError::Content(_) => Stop::Malformed(HeaderKind::Tcp),
         })?;
-        
+
         // The flag byte (byte 13) maps directly to TcpFlags; NS, in byte 12,
         // is left out. The index is in bounds: from_slice checked >= 20 bytes.
         let flags = TcpFlags::from_bits(header_slice.slice()[13]);
