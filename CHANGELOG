@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     parsed; `RawPacket::decode()` decodes TCP and ends there
   - `TcpFlags` (`protocols`): the TCP control flags, combined with `|`,
     tested with `contains`, displayed as `SYN,ACK`
+  - `Icmpv4` header (`Header::Icmpv4`) and `Icmpv4Type`;
+    `RawPacket::decode()` decodes ICMPv4 and ends there;
+    `Icmpv4::description()` names the message from its type and code
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in

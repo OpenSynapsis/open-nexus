@@ -6,7 +6,7 @@ use crate::core::packet::{LinkType, RawPacket};
 use crate::protocols::{
     next::Next,
     packet::{Packet, MAX_DEPTH},
-    EtherType, Ethernet, Header, IpProtocol, Ipv4, Ipv6, Ipv6Extension, Ipv6ExtensionKind,
+    EtherType, Ethernet, Header, Icmpv4, IpProtocol, Ipv4, Ipv6, Ipv6Extension, Ipv6ExtensionKind,
     Ipv6Fragment, Stop, Tcp, Udp,
 };
 
@@ -62,6 +62,9 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
             ),
             Next::IpProtocol(IpProtocol::UDP) => as_header(Udp::decode(bytes, offset), Header::Udp),
             Next::IpProtocol(IpProtocol::TCP) => as_header(Tcp::decode(bytes, offset), Header::Tcp),
+            Next::IpProtocol(IpProtocol::ICMP) => {
+                as_header(Icmpv4::decode(bytes, offset), Header::Icmpv4)
+            }
             // Fallbacks
             Next::Link(other_linktype) => {
                 return (headers, Some(Stop::UnsupportedLinkType(other_linktype)))
@@ -250,6 +253,20 @@ mod tests {
             vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Tcp]
         );
         assert_eq!(headers[2].span(), Span::new(34, 20));
+        assert_eq!(stopped, None);
+    }
+
+    #[test]
+    fn ipv4_icmp_ends_normally() {
+        let mut bytes = ethernet_ipv4();
+        bytes[23] = 1; // IPv4 protocol: ICMP
+        bytes[34..38].copy_from_slice(&[8, 0, 0, 0]); // Echo Request
+        let (headers, stopped) = dissect(&bytes, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Icmpv4]
+        );
         assert_eq!(stopped, None);
     }
 
