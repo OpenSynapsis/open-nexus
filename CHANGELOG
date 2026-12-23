@@ -64,10 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     `Header::as_transport()`
   - `Packet::ip_headers()`, `Packet::outermost_ip()` and
     `Packet::innermost_ip()`: the IP layers of a packet, outermost first
-  - `Packet::ip_layers()` and `Packet::innermost_ip_and_transport()`: each
-    IP header with the transport header directly after it (IPv6 extension
-    headers aside), so a tunneled packet never pairs inner addresses with
-    outer ports
+  - `IpLayer` (`protocols`), `Packet::ip_layers()` and
+    `Packet::innermost_ip_layer()`: each IP header with the upper-layer
+    protocol it carries (IPv6 extension headers resolved) and the transport
+    header directly after it, so a tunneled packet never pairs inner
+    addresses with outer ports
   - `flow` module: `FlowKeyExtractor`, the stateless computation of a
     packet's flow key, and `Direction`; any closure
     `Fn(&Packet) -> Option<(K, Direction)>` is an extractor

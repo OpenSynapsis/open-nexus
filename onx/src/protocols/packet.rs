@@ -4,7 +4,7 @@ use arrayvec::ArrayVec;
 use time::OffsetDateTime;
 
 use crate::core::packet::PacketId;
-use crate::protocols::{layer::IpLayers, Header, IpHeader, Stop, TransportHeader};
+use crate::protocols::{layer::IpLayers, Header, IpHeader, IpLayer, Stop};
 
 /// Maximum number of headers decoded in one packet.
 ///
@@ -85,21 +85,21 @@ impl Packet {
         self.ip_headers().last()
     }
 
-    /// Returns each IP header with the transport header that belongs to it,
-    /// outermost first.
+    /// Returns the IP layers of this packet, outermost first: each IP
+    /// header with the protocol it carries and its transport header.
     ///
     /// The transport header of an IP layer is the one directly after its IP
     /// header, IPv6 extension headers aside; `None` if there is none (e.g. a
     /// non-first fragment, or an IP header carrying another IP header).
-    pub fn ip_layers(&self) -> impl Iterator<Item = (IpHeader, Option<TransportHeader>)> + use<'_> {
+    pub fn ip_layers(&self) -> impl Iterator<Item = IpLayer> + use<'_> {
         IpLayers::new(&self.headers)
     }
 
-    /// Returns the innermost IP header and its transport header, if any.
+    /// Returns the innermost IP layer.
     ///
-    /// For a tunneled packet, the end hosts and their ports: never the inner
-    /// addresses with the tunnel's ports.
-    pub fn innermost_ip_and_transport(&self) -> Option<(IpHeader, Option<TransportHeader>)> {
+    /// For a tunneled packet, the end hosts and their transport: never the
+    /// inner addresses with the tunnel's ports.
+    pub fn innermost_ip_layer(&self) -> Option<IpLayer> {
         self.ip_layers().last()
     }
 }
@@ -185,11 +185,16 @@ mod tests {
         })
     }
 
+    /// The upper-layer protocol of each IP layer
+    fn protocols(packet: &Packet) -> Vec<IpProtocol> {
+        packet.ip_layers().map(|layer| layer.protocol).collect()
+    }
+
     /// The transport header of each IP layer, as spans (None: no transport)
     fn transport_spans(packet: &Packet) -> Vec<Option<Span>> {
         packet
             .ip_layers()
-            .map(|(_, transport)| transport.map(|t| t.span()))
+            .map(|layer| layer.transport.map(|t| t.span()))
             .collect()
     }
 
@@ -322,9 +327,9 @@ mod tests {
             vec![Some(Span::new(34, 8)), Some(Span::new(76, 20))]
         );
 
-        let (ip, transport) = packet.innermost_ip_and_transport().unwrap();
-        assert_eq!(ip.source(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)));
-        assert_eq!(transport.map(|t| t.span()), Some(Span::new(76, 20)));
+        let layer = packet.innermost_ip_layer().unwrap();
+        assert_eq!(layer.ip.source(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)));
+        assert_eq!(layer.transport.map(|t| t.span()), Some(Span::new(76, 20)));
     }
 
     #[test]
@@ -332,6 +337,55 @@ mod tests {
         let packet = packet(&[ethernet()]);
 
         assert_eq!(packet.ip_layers().count(), 0);
-        assert_eq!(packet.innermost_ip_and_transport(), None);
+        assert_eq!(packet.innermost_ip_layer(), None);
+    }
+
+    #[test]
+    fn protocol_of_an_ipv4_layer() {
+        let packet = packet(&[ethernet(), ipv4(1, 2, IpProtocol::TCP, 14), tcp(34)]);
+
+        assert_eq!(protocols(&packet), vec![IpProtocol::TCP]);
+    }
+
+    #[test]
+    fn protocol_is_known_without_a_transport_header() {
+        // IGMP is not decoded: the stack ends with the IPv4 header
+        let packet = packet(&[ethernet(), ipv4(1, 2, IpProtocol::IGMP, 14)]);
+
+        assert_eq!(protocols(&packet), vec![IpProtocol::IGMP]);
+    }
+
+    #[test]
+    fn protocol_resolves_ipv6_extensions() {
+        // IPv6 announces Hop-by-Hop, which announces Fragment, which
+        // announces TCP
+        let mut fixed = ipv6(14);
+        if let Header::Ipv6(ipv6) = &mut fixed {
+            ipv6.next_header = IpProtocol::IPV6_HOPOPT;
+        }
+        let packet = packet(&[
+            ethernet(),
+            fixed,
+            hop_by_hop(54),
+            ipv6_fragment(0, 62),
+            tcp(70),
+        ]);
+
+        assert_eq!(protocols(&packet), vec![IpProtocol::TCP]);
+    }
+
+    #[test]
+    fn protocol_of_a_non_first_ipv6_fragment() {
+        let packet = packet(&[ethernet(), ipv6(14), ipv6_fragment(185, 54)]);
+
+        assert_eq!(protocols(&packet), vec![IpProtocol::TCP]);
+    }
+
+    #[test]
+    fn protocol_of_each_tunnel_layer() {
+        assert_eq!(
+            protocols(&three_ip_layers()),
+            vec![IpProtocol::from(4), IpProtocol::from(41), IpProtocol::TCP]
+        );
     }
 }

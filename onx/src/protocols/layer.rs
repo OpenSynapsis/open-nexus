@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crate::protocols::{Header, Icmpv4, Icmpv6, Ipv4, Ipv6, Span, Tcp, Udp};
+use crate::protocols::{Header, Icmpv4, Icmpv6, IpProtocol, Ipv4, Ipv6, Span, Tcp, Udp};
 
 /// An IP header, IPv4 or IPv6, copied out of its [`Header`]
 ///
@@ -40,6 +40,30 @@ impl IpHeader {
             IpHeader::V6(ipv6) => ipv6.span,
         }
     }
+
+    /// Returns the protocol this header announces: the IPv4 protocol field,
+    /// the IPv6 next header (possibly an extension header)
+    pub fn announced_protocol(&self) -> IpProtocol {
+        match self {
+            IpHeader::V4(ipv4) => ipv4.protocol,
+            IpHeader::V6(ipv6) => ipv6.next_header,
+        }
+    }
+}
+
+/// One IP layer of a packet: an IP header, the upper-layer protocol it
+/// carries, and its transport header if decoded
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IpLayer {
+    /// The IP header (for IPv6, the fixed header)
+    pub ip: IpHeader,
+    /// The upper-layer protocol, IPv6 extension headers resolved: known even
+    /// when the transport header is not decoded (e.g. a non-first fragment)
+    pub protocol: IpProtocol,
+    /// The transport header directly after the IP header, IPv6 extension
+    /// headers aside
+    pub transport: Option<TransportHeader>,
 }
 
 /// A transport header, copied out of its [`Header`]
@@ -66,8 +90,7 @@ impl TransportHeader {
     }
 }
 
-/// Iterator over the IP layers of a packet: each IP header with the
-/// transport header that belongs to it (see [`Packet::ip_layers`]).
+/// Iterator over the IP layers of a packet (see [`Packet::ip_layers`]).
 ///
 /// [`Packet::ip_layers`]: crate::protocols::Packet::ip_layers
 pub(crate) struct IpLayers<'a> {
@@ -83,7 +106,7 @@ impl<'a> IpLayers<'a> {
 }
 
 impl Iterator for IpLayers<'_> {
-    type Item = (IpHeader, Option<TransportHeader>);
+    type Item = IpLayer;
 
     fn next(&mut self) -> Option<Self::Item> {
         // Advance past the IP header only, not its transport header: a tunneled
@@ -102,7 +125,20 @@ impl Iterator for IpLayers<'_> {
             .find(|h| !h.is_ipv6_extension())
             .and_then(Header::as_transport);
 
-        Some((ip, transport))
+        // The next header of the last IPv6 extension, else what the IP header announces
+        let protocol = self
+            .rest
+            .iter()
+            .take_while(|h| h.is_ipv6_extension())
+            .last()
+            .and_then(Header::ipv6_extension_next_header)
+            .unwrap_or(ip.announced_protocol());
+
+        Some(IpLayer {
+            ip,
+            protocol,
+            transport,
+        })
     }
 }
 
@@ -111,6 +147,16 @@ impl Header {
     /// headers that may sit between IPv6 and its transport header
     pub(crate) fn is_ipv6_extension(&self) -> bool {
         matches!(self, Header::Ipv6Fragment(_) | Header::Ipv6Extension(_))
+    }
+
+    /// Returns the next header announced by an IPv6 extension header
+    /// (Fragment included), or `None` for any other header
+    pub(crate) fn ipv6_extension_next_header(&self) -> Option<IpProtocol> {
+        match self {
+            Header::Ipv6Fragment(fragment) => Some(fragment.next_header),
+            Header::Ipv6Extension(extension) => Some(extension.next_header),
+            _ => None,
+        }
     }
 
     /// Returns this header as an IP header, if it is one
