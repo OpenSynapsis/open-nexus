@@ -1,0 +1,179 @@
+//! Views of a packet by layer: its IP headers and transport headers
+
+use std::net::IpAddr;
+
+use crate::protocols::{Header, Icmpv4, Icmpv6, Ipv4, Ipv6, Span, Tcp, Udp};
+
+/// An IP header, IPv4 or IPv6, copied out of its [`Header`]
+///
+/// Not `#[non_exhaustive]`: there are two IP versions, and a `match` on
+/// this enum can rely on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IpHeader {
+    V4(Ipv4),
+    V6(Ipv6),
+}
+
+impl IpHeader {
+    /// Returns the source address
+    pub fn source(&self) -> IpAddr {
+        match self {
+            IpHeader::V4(ipv4) => IpAddr::V4(ipv4.source),
+            IpHeader::V6(ipv6) => IpAddr::V6(ipv6.source),
+        }
+    }
+
+    /// Returns the destination address
+    pub fn destination(&self) -> IpAddr {
+        match self {
+            IpHeader::V4(ipv4) => IpAddr::V4(ipv4.destination),
+            IpHeader::V6(ipv6) => IpAddr::V6(ipv6.destination),
+        }
+    }
+
+    /// Returns the position of the header in the raw packet
+    ///
+    /// For IPv6, the fixed header only: extension headers have their own.
+    pub fn span(&self) -> Span {
+        match self {
+            IpHeader::V4(ipv4) => ipv4.span,
+            IpHeader::V6(ipv6) => ipv6.span,
+        }
+    }
+}
+
+/// A transport header, copied out of its [`Header`]
+///
+/// `#[non_exhaustive]`: more transport protocols (e.g. SCTP) may be added.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransportHeader {
+    Tcp(Tcp),
+    Udp(Udp),
+    Icmpv4(Icmpv4),
+    Icmpv6(Icmpv6),
+}
+
+impl TransportHeader {
+    /// Returns the position of the header in the raw packet
+    pub fn span(&self) -> Span {
+        match self {
+            TransportHeader::Tcp(tcp) => tcp.span,
+            TransportHeader::Udp(udp) => udp.span,
+            TransportHeader::Icmpv4(icmpv4) => icmpv4.span,
+            TransportHeader::Icmpv6(icmpv6) => icmpv6.span,
+        }
+    }
+}
+
+impl Header {
+    /// Returns this header as an IP header, if it is one
+    pub fn as_ip(&self) -> Option<IpHeader> {
+        match *self {
+            Header::Ipv4(ipv4) => Some(IpHeader::V4(ipv4)),
+            Header::Ipv6(ipv6) => Some(IpHeader::V6(ipv6)),
+            _ => None,
+        }
+    }
+
+    /// Returns this header as a transport header, if it is one
+    pub fn as_transport(&self) -> Option<TransportHeader> {
+        match *self {
+            Header::Tcp(tcp) => Some(TransportHeader::Tcp(tcp)),
+            Header::Udp(udp) => Some(TransportHeader::Udp(udp)),
+            Header::Icmpv4(icmpv4) => Some(TransportHeader::Icmpv4(icmpv4)),
+            Header::Icmpv6(icmpv6) => Some(TransportHeader::Icmpv6(icmpv6)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+    use crate::protocols::{
+        ethernet::MacAddr, EtherType, Ethernet, Fragment, IpProtocol, TcpFlags,
+    };
+
+    fn ipv4() -> Ipv4 {
+        Ipv4 {
+            source: Ipv4Addr::new(10, 0, 0, 1),
+            destination: Ipv4Addr::new(10, 0, 0, 2),
+            protocol: IpProtocol::TCP,
+            identification: 1,
+            total_len: 40,
+            fragment: Fragment::NONE,
+            span: Span::new(14, 20),
+        }
+    }
+
+    fn ipv6() -> Ipv6 {
+        Ipv6 {
+            source: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            destination: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2),
+            next_header: IpProtocol::UDP,
+            payload_len: 8,
+            flow_label: 0,
+            span: Span::new(14, 40),
+        }
+    }
+
+    fn tcp() -> Tcp {
+        Tcp {
+            source_port: 49152,
+            destination_port: 445,
+            sequence_number: 1,
+            acknowledgment_number: 0,
+            flags: TcpFlags::SYN,
+            window_size: 64240,
+            span: Span::new(34, 20),
+        }
+    }
+
+    #[test]
+    fn ip_header_addresses_and_span() {
+        let v4 = IpHeader::V4(ipv4());
+        let v6 = IpHeader::V6(ipv6());
+
+        assert_eq!(v4.source(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(v4.destination(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
+        assert_eq!(v4.span(), Span::new(14, 20));
+        assert_eq!(
+            v6.source(),
+            IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1))
+        );
+        assert_eq!(v6.span(), Span::new(14, 40));
+    }
+
+    #[test]
+    fn as_ip() {
+        assert_eq!(Header::Ipv4(ipv4()).as_ip(), Some(IpHeader::V4(ipv4())));
+        assert_eq!(Header::Ipv6(ipv6()).as_ip(), Some(IpHeader::V6(ipv6())));
+        assert_eq!(Header::Tcp(tcp()).as_ip(), None);
+    }
+
+    #[test]
+    fn as_transport() {
+        assert_eq!(
+            Header::Tcp(tcp()).as_transport(),
+            Some(TransportHeader::Tcp(tcp()))
+        );
+        assert_eq!(Header::Ipv4(ipv4()).as_transport(), None);
+
+        let ethernet = Header::Ethernet(Ethernet {
+            destination: MacAddr::new([0xff; 6]),
+            source: MacAddr::new([0x02, 0, 0, 0, 0, 0x01]),
+            ether_type: EtherType::IPV4,
+            span: Span::new(0, 14),
+        });
+        assert_eq!(ethernet.as_ip(), None);
+        assert_eq!(ethernet.as_transport(), None);
+    }
+
+    #[test]
+    fn transport_header_span() {
+        assert_eq!(TransportHeader::Tcp(tcp()).span(), Span::new(34, 20));
+    }
+}

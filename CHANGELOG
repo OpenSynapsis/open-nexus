@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `Icmpv6` header (`Header::Icmpv6`) and `Icmpv6Type`, a type distinct
     from `Icmpv4Type`; `RawPacket::decode()` decodes ICMPv6 and ends there;
     `Icmpv6Type::is_error()` and `Icmpv6::description()`
+  - `IpHeader` and `TransportHeader` (`protocols`): the IP or transport
+    header of a packet, whatever its protocol; `Header::as_ip()`,
+    `Header::as_transport()`
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in
