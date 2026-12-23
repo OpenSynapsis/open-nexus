@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     IP header with the transport header directly after it (IPv6 extension
     headers aside), so a tunneled packet never pairs inner addresses with
     outer ports
+  - `flow` module: `FlowKeyExtractor`, the stateless computation of a
+    packet's flow key, and `Direction`; any closure
+    `Fn(&Packet) -> Option<(K, Direction)>` is an extractor
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in

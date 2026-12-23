@@ -23,6 +23,9 @@ pub mod capture;
 /// Protocol decoding module
 pub mod protocols;
 
+/// Flow identification module
+pub mod flow;
+
 /// Export functionality module
 pub mod export {
     // Placeholder for future implementation
