@@ -74,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     `Fn(&Packet) -> Option<(K, Direction)>` is an extractor
   - `Icmpv4::rest_of_header` and `Icmpv6::rest_of_header` (bytes 5 to 8,
     meaning depends on the type); `echo_identifier()` for Echo messages
+  - `FiveTuple` and `TransportKey` (`flow`): the normalized 5-tuple flow
+    key; both directions of a conversation give the same key, and ICMP Echo
+    is keyed by its identifier
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in

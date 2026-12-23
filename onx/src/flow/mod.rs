@@ -3,7 +3,11 @@
 //! A flow key is computed from one decoded packet by a [`FlowKeyExtractor`].
 //! Packets with the same key belong to the same flow.
 
+pub mod five_tuple;
+
 use std::hash::Hash;
+
+pub use five_tuple::{FiveTuple, TransportKey};
 
 use crate::protocols::Packet;
 
