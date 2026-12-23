@@ -2,8 +2,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use crate::flow::Direction;
-use crate::protocols::IpProtocol;
+use crate::flow::{Direction, FlowKeyExtractor};
+use crate::protocols::{IpProtocol, Packet, TransportHeader};
 
 /// A normalized 5-tuple: both directions of a conversation give the same
 /// key.
@@ -112,11 +112,52 @@ fn ordered<T: Ord>(source: T, destination: T) -> (T, T, Direction) {
     }
 }
 
+/// The built-in flow key: the 5-tuple of the innermost IP layer.
+///
+/// For a tunneled packet, the end hosts and their ports. TCP and UDP are
+/// keyed by ports, ICMP Echo (v4 or v6) by its identifier; anything else,
+/// including a non-first fragment, by addresses and protocol. A packet
+/// without an IP layer (e.g. ARP) has no key.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InnermostFiveTuple;
+
+impl FlowKeyExtractor for InnermostFiveTuple {
+    type Key = FiveTuple;
+
+    fn extract(&self, packet: &Packet) -> Option<(FiveTuple, Direction)> {
+        let layer = packet.innermost_ip_layer()?;
+        let (source, destination) = (layer.ip.source(), layer.ip.destination());
+
+        let echo_or_other = |identifier: Option<u16>| match identifier {
+            Some(id) => FiveTuple::icmp_echo(source, destination, id),
+            None => FiveTuple::other(source, destination, layer.protocol),
+        };
+
+        let tuple = match layer.transport {
+            Some(TransportHeader::Tcp(tcp)) => FiveTuple::tcp(
+                SocketAddr::new(source, tcp.source_port),
+                SocketAddr::new(destination, tcp.destination_port),
+            ),
+            Some(TransportHeader::Udp(udp)) => FiveTuple::udp(
+                SocketAddr::new(source, udp.source_port),
+                SocketAddr::new(destination, udp.destination_port),
+            ),
+            Some(TransportHeader::Icmpv4(icmpv4)) => echo_or_other(icmpv4.echo_identifier()),
+            Some(TransportHeader::Icmpv6(icmpv6)) => echo_or_other(icmpv6.echo_identifier()),
+            _ => FiveTuple::other(source, destination, layer.protocol),
+        };
+        Some(tuple)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use time::OffsetDateTime;
 
     use super::*;
+    use crate::core::packet::{LinkType, PacketId, RawPacket};
 
     fn ip(last: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
@@ -213,5 +254,194 @@ mod tests {
         assert_eq!((key.a(), key.b()), (ip(3), ip(9)));
         assert_eq!(key.transport(), TransportKey::Other(IpProtocol::IGMP));
         assert_eq!(direction, Direction::Reverse);
+    }
+
+    // End-to-end fixtures: raw Ethernet frames, decoded by RawPacket
+
+    /// Ethernet + IPv4 (10.0.0.`from` -> 10.0.0.`to`) carrying `payload`,
+    /// with the given protocol and fragment offset (8-byte units)
+    fn frame(from: u8, to: u8, protocol: u8, fragment_offset: u16, payload: &[u8]) -> Packet {
+        let total_len = u16::try_from(20 + payload.len()).unwrap();
+        let mut bytes = vec![0xff; 6];
+        bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01, 0x08, 0x00]);
+        bytes.extend_from_slice(&[0x45, 0]);
+        bytes.extend_from_slice(&total_len.to_be_bytes());
+        bytes.extend_from_slice(&[0, 1]);
+        bytes.extend_from_slice(&fragment_offset.to_be_bytes());
+        bytes.extend_from_slice(&[64, protocol, 0, 0, 10, 0, 0, from, 10, 0, 0, to]);
+        bytes.extend_from_slice(payload);
+        let original_len = bytes.len();
+        RawPacket::new(
+            PacketId::FIRST,
+            OffsetDateTime::UNIX_EPOCH,
+            bytes,
+            original_len,
+            LinkType::Ethernet,
+        )
+        .decode()
+    }
+
+    /// 20-byte TCP header (ACK, no options)
+    fn tcp(source_port: u16, destination_port: u16) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&source_port.to_be_bytes());
+        bytes.extend_from_slice(&destination_port.to_be_bytes());
+        bytes.extend_from_slice(&[0; 8]); // sequence, acknowledgment
+        bytes.extend_from_slice(&[5 << 4, 0x10, 0xfa, 0xf0, 0, 0, 0, 0]);
+        bytes
+    }
+
+    /// 8-byte UDP header, no payload
+    fn udp(source_port: u16, destination_port: u16) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&source_port.to_be_bytes());
+        bytes.extend_from_slice(&destination_port.to_be_bytes());
+        bytes.extend_from_slice(&[0, 8, 0, 0]);
+        bytes
+    }
+
+    /// 8-byte ICMPv4 header: type, code, identifier 0x1234, sequence 1
+    fn icmp(icmp_type: u8, code: u8) -> Vec<u8> {
+        vec![icmp_type, code, 0, 0, 0x12, 0x34, 0, 1]
+    }
+
+    #[test]
+    fn extract_tcp_in_both_directions() {
+        let request = frame(1, 2, 6, 0, &tcp(49152, 445));
+        let reply = frame(2, 1, 6, 0, &tcp(445, 49152));
+
+        let (request_key, forward) = InnermostFiveTuple.extract(&request).unwrap();
+        let (reply_key, reverse) = InnermostFiveTuple.extract(&reply).unwrap();
+
+        assert_eq!(request_key, reply_key);
+        assert_eq!(
+            request_key.transport(),
+            TransportKey::Tcp {
+                a_port: 49152,
+                b_port: 445
+            }
+        );
+        assert_eq!((forward, reverse), (Direction::Forward, Direction::Reverse));
+    }
+
+    #[test]
+    fn extract_udp() {
+        let packet = frame(2, 1, 17, 0, &udp(53, 53000));
+
+        let (key, direction) = InnermostFiveTuple.extract(&packet).unwrap();
+
+        assert_eq!((key.a(), key.b()), (ip(1), ip(2)));
+        assert_eq!(
+            key.transport(),
+            TransportKey::Udp {
+                a_port: 53000,
+                b_port: 53
+            }
+        );
+        assert_eq!(direction, Direction::Reverse);
+    }
+
+    #[test]
+    fn extract_echo_request_and_reply_as_one_flow() {
+        let request = frame(1, 2, 1, 0, &icmp(8, 0));
+        let reply = frame(2, 1, 1, 0, &icmp(0, 0));
+
+        let (request_key, _) = InnermostFiveTuple.extract(&request).unwrap();
+        let (reply_key, _) = InnermostFiveTuple.extract(&reply).unwrap();
+
+        assert_eq!(request_key, reply_key);
+        assert_eq!(
+            request_key.transport(),
+            TransportKey::IcmpEcho { identifier: 0x1234 }
+        );
+    }
+
+    /// Ethernet + IPv6 (2001:db8::`from` -> 2001:db8::`to`) carrying an
+    /// 8-byte ICMPv6 header: type, code, identifier 0xbeef, sequence 1
+    fn icmpv6_frame(from: u16, to: u16, icmp_type: u8) -> Packet {
+        let mut bytes = vec![0xff; 6];
+        bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01, 0x86, 0xdd]);
+        bytes.extend_from_slice(&[0x60, 0, 0, 0, 0, 8, 58, 64]);
+        bytes.extend_from_slice(&Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, from).octets());
+        bytes.extend_from_slice(&Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, to).octets());
+        bytes.extend_from_slice(&[icmp_type, 0, 0, 0, 0xbe, 0xef, 0, 1]);
+        let original_len = bytes.len();
+        RawPacket::new(
+            PacketId::FIRST,
+            OffsetDateTime::UNIX_EPOCH,
+            bytes,
+            original_len,
+            LinkType::Ethernet,
+        )
+        .decode()
+    }
+
+    #[test]
+    fn extract_icmpv6_echo_request_and_reply_as_one_flow() {
+        let request = icmpv6_frame(1, 2, 128);
+        let reply = icmpv6_frame(2, 1, 129);
+
+        let (request_key, _) = InnermostFiveTuple.extract(&request).unwrap();
+        let (reply_key, _) = InnermostFiveTuple.extract(&reply).unwrap();
+
+        assert_eq!(request_key, reply_key);
+        assert_eq!(
+            request_key.transport(),
+            TransportKey::IcmpEcho { identifier: 0xbeef }
+        );
+    }
+
+    #[test]
+    fn extract_other_icmpv6_by_protocol() {
+        // Neighbor Solicitation: no Echo identifier
+        let packet = icmpv6_frame(1, 2, 135);
+
+        let (key, _) = InnermostFiveTuple.extract(&packet).unwrap();
+
+        assert_eq!(key.transport(), TransportKey::Other(IpProtocol::ICMPV6));
+    }
+
+    #[test]
+    fn extract_other_icmp_by_protocol() {
+        // Destination Unreachable (port unreachable): no Echo identifier
+        let packet = frame(1, 2, 1, 0, &icmp(3, 3));
+
+        let (key, _) = InnermostFiveTuple.extract(&packet).unwrap();
+
+        assert_eq!(key.transport(), TransportKey::Other(IpProtocol::ICMP));
+    }
+
+    #[test]
+    fn extract_undecoded_protocol_by_protocol() {
+        // IGMP is not decoded: the packet stops after IPv4, still has a key
+        let packet = frame(1, 2, 2, 0, &[0x16, 0, 0, 0, 239, 1, 1, 1]);
+
+        let (key, _) = InnermostFiveTuple.extract(&packet).unwrap();
+
+        assert_eq!(key.transport(), TransportKey::Other(IpProtocol::IGMP));
+    }
+
+    #[test]
+    fn extract_non_first_fragment_by_protocol() {
+        // Fragment offset 185: no UDP header in this packet
+        let packet = frame(1, 2, 17, 185, &[0; 8]);
+
+        let (key, _) = InnermostFiveTuple.extract(&packet).unwrap();
+
+        assert_eq!(key.transport(), TransportKey::Other(IpProtocol::UDP));
+    }
+
+    #[test]
+    fn no_key_without_ip() {
+        let packet = RawPacket::new(
+            PacketId::FIRST,
+            OffsetDateTime::UNIX_EPOCH,
+            vec![0xff; 14],
+            14,
+            LinkType::Ethernet,
+        )
+        .decode();
+
+        assert_eq!(InnermostFiveTuple.extract(&packet), None);
     }
 }

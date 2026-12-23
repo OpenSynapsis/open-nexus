@@ -7,7 +7,7 @@ pub mod five_tuple;
 
 use std::hash::Hash;
 
-pub use five_tuple::{FiveTuple, TransportKey};
+pub use five_tuple::{FiveTuple, InnermostFiveTuple, TransportKey};
 
 use crate::protocols::Packet;
 
