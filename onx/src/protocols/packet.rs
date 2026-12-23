@@ -4,7 +4,7 @@ use arrayvec::ArrayVec;
 use time::OffsetDateTime;
 
 use crate::core::packet::PacketId;
-use crate::protocols::{Header, Stop};
+use crate::protocols::{Header, IpHeader, Stop};
 
 /// Maximum number of headers decoded in one packet.
 ///
@@ -68,11 +68,146 @@ impl Packet {
     pub fn stopped(&self) -> Option<Stop> {
         self.stopped
     }
+
+    /// Returns the IP headers of this packet, outermost first: one per IP
+    /// layer, several for a tunnel.
+    pub fn ip_headers(&self) -> impl Iterator<Item = IpHeader> + use<'_> {
+        self.headers().iter().filter_map(Header::as_ip)
+    }
+
+    /// Returns the outermost IP header (the tunnel endpoints, if tunneled)
+    pub fn outermost_ip(&self) -> Option<IpHeader> {
+        self.ip_headers().next()
+    }
+
+    /// Returns the innermost IP header (the end hosts, if tunneled)
+    pub fn innermost_ip(&self) -> Option<IpHeader> {
+        self.ip_headers().last()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
     use super::*;
+    use crate::protocols::{
+        ethernet::MacAddr, EtherType, Ethernet, Fragment, IpProtocol, Ipv4, Ipv6, Span, Tcp,
+        TcpFlags,
+    };
+
+    fn ethernet() -> Header {
+        Header::Ethernet(Ethernet {
+            destination: MacAddr::new([0xff; 6]),
+            source: MacAddr::new([0x02, 0, 0, 0, 0, 0x01]),
+            ether_type: EtherType::IPV4,
+            span: Span::new(0, 14),
+        })
+    }
+
+    /// IPv4 header from 10.0.0.`from` to 10.0.0.`to` at `start`
+    fn ipv4(from: u8, to: u8, protocol: IpProtocol, start: u32) -> Header {
+        Header::Ipv4(Ipv4 {
+            source: Ipv4Addr::new(10, 0, 0, from),
+            destination: Ipv4Addr::new(10, 0, 0, to),
+            protocol,
+            identification: 1,
+            total_len: 100,
+            fragment: Fragment::NONE,
+            span: Span::new(start, 20),
+        })
+    }
+
+    fn ipv6(start: u32) -> Header {
+        Header::Ipv6(Ipv6 {
+            source: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+            destination: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2),
+            next_header: IpProtocol::TCP,
+            payload_len: 20,
+            flow_label: 0,
+            span: Span::new(start, 40),
+        })
+    }
+
+    fn tcp(start: u32) -> Header {
+        Header::Tcp(Tcp {
+            source_port: 49152,
+            destination_port: 445,
+            sequence_number: 1,
+            acknowledgment_number: 0,
+            flags: TcpFlags::SYN,
+            window_size: 64240,
+            span: Span::new(start, 20),
+        })
+    }
+
+    fn packet(headers: &[Header]) -> Packet {
+        Packet::new(
+            PacketId::FIRST,
+            OffsetDateTime::UNIX_EPOCH,
+            100,
+            headers.iter().copied().collect(),
+            None,
+        )
+    }
+
+    /// Three IP layers, as the decoder will produce once tunnels are
+    /// supported: IPv4 in IPv4 (protocol 4), carrying IPv6 (6in4,
+    /// protocol 41), carrying TCP
+    fn three_ip_layers() -> Packet {
+        packet(&[
+            ethernet(),
+            ipv4(1, 2, IpProtocol::from(4), 14),
+            ipv4(3, 4, IpProtocol::from(41), 34),
+            ipv6(54),
+            tcp(94),
+        ])
+    }
+
+    #[test]
+    fn no_ip_header() {
+        let packet = packet(&[ethernet()]);
+
+        assert_eq!(packet.ip_headers().count(), 0);
+        assert_eq!(packet.outermost_ip(), None);
+        assert_eq!(packet.innermost_ip(), None);
+    }
+
+    #[test]
+    fn one_ip_layer_is_outermost_and_innermost() {
+        let packet = packet(&[ethernet(), ipv4(1, 2, IpProtocol::TCP, 14), tcp(34)]);
+
+        assert_eq!(packet.ip_headers().count(), 1);
+        assert_eq!(packet.outermost_ip(), packet.innermost_ip());
+        assert_eq!(
+            packet.innermost_ip().map(|ip| ip.source()),
+            Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)))
+        );
+    }
+
+    #[test]
+    fn ip_headers_outermost_first() {
+        let spans: Vec<Span> = three_ip_layers().ip_headers().map(|ip| ip.span()).collect();
+
+        assert_eq!(
+            spans,
+            vec![Span::new(14, 20), Span::new(34, 20), Span::new(54, 40)]
+        );
+    }
+
+    #[test]
+    fn outermost_and_innermost_of_a_tunnel() {
+        let packet = three_ip_layers();
+
+        assert_eq!(
+            packet.outermost_ip().map(|ip| ip.destination()),
+            Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)))
+        );
+        assert_eq!(
+            packet.innermost_ip().map(|ip| ip.destination()),
+            Some(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)))
+        );
+    }
 
     #[test]
     fn packet_size_stays_reasonable() {
