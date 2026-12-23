@@ -64,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     `Header::as_transport()`
   - `Packet::ip_headers()`, `Packet::outermost_ip()` and
     `Packet::innermost_ip()`: the IP layers of a packet, outermost first
+  - `Packet::ip_layers()` and `Packet::innermost_ip_and_transport()`: each
+    IP header with the transport header directly after it (IPv6 extension
+    headers aside), so a tunneled packet never pairs inner addresses with
+    outer ports
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in

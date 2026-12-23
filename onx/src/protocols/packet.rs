@@ -4,7 +4,7 @@ use arrayvec::ArrayVec;
 use time::OffsetDateTime;
 
 use crate::core::packet::PacketId;
-use crate::protocols::{Header, IpHeader, Stop};
+use crate::protocols::{layer::IpLayers, Header, IpHeader, Stop, TransportHeader};
 
 /// Maximum number of headers decoded in one packet.
 ///
@@ -84,6 +84,24 @@ impl Packet {
     pub fn innermost_ip(&self) -> Option<IpHeader> {
         self.ip_headers().last()
     }
+
+    /// Returns each IP header with the transport header that belongs to it,
+    /// outermost first.
+    ///
+    /// The transport header of an IP layer is the one directly after its IP
+    /// header, IPv6 extension headers aside; `None` if there is none (e.g. a
+    /// non-first fragment, or an IP header carrying another IP header).
+    pub fn ip_layers(&self) -> impl Iterator<Item = (IpHeader, Option<TransportHeader>)> + use<'_> {
+        IpLayers::new(&self.headers)
+    }
+
+    /// Returns the innermost IP header and its transport header, if any.
+    ///
+    /// For a tunneled packet, the end hosts and their ports: never the inner
+    /// addresses with the tunnel's ports.
+    pub fn innermost_ip_and_transport(&self) -> Option<(IpHeader, Option<TransportHeader>)> {
+        self.ip_layers().last()
+    }
 }
 
 #[cfg(test)]
@@ -92,8 +110,8 @@ mod tests {
 
     use super::*;
     use crate::protocols::{
-        ethernet::MacAddr, EtherType, Ethernet, Fragment, IpProtocol, Ipv4, Ipv6, Span, Tcp,
-        TcpFlags,
+        ethernet::MacAddr, EtherType, Ethernet, Fragment, IpProtocol, Ipv4, Ipv6, Ipv6Extension,
+        Ipv6ExtensionKind, Ipv6Fragment, Span, Tcp, TcpFlags, Udp,
     };
 
     fn ethernet() -> Header {
@@ -139,6 +157,40 @@ mod tests {
             window_size: 64240,
             span: Span::new(start, 20),
         })
+    }
+
+    fn udp(start: u32) -> Header {
+        Header::Udp(Udp {
+            source_port: 49152,
+            destination_port: 4789,
+            length: 58,
+            span: Span::new(start, 8),
+        })
+    }
+
+    fn hop_by_hop(start: u32) -> Header {
+        Header::Ipv6Extension(Ipv6Extension {
+            kind: Ipv6ExtensionKind::HopByHop,
+            next_header: IpProtocol::IPV6_FRAG,
+            span: Span::new(start, 8),
+        })
+    }
+
+    fn ipv6_fragment(offset: u16, start: u32) -> Header {
+        Header::Ipv6Fragment(Ipv6Fragment {
+            next_header: IpProtocol::TCP,
+            fragment: Fragment::new(offset, true),
+            identification: 7,
+            span: Span::new(start, 8),
+        })
+    }
+
+    /// The transport header of each IP layer, as spans (None: no transport)
+    fn transport_spans(packet: &Packet) -> Vec<Option<Span>> {
+        packet
+            .ip_layers()
+            .map(|(_, transport)| transport.map(|t| t.span()))
+            .collect()
     }
 
     fn packet(headers: &[Header]) -> Packet {
@@ -215,5 +267,71 @@ mod tests {
         // decision (e.g. when adding IPv6 or raising MAX_DEPTH).
         let size = std::mem::size_of::<Packet>();
         assert!(size <= 1024, "Packet is {size} bytes");
+    }
+
+    #[test]
+    fn ip_layer_with_its_transport() {
+        let packet = packet(&[ethernet(), ipv4(1, 2, IpProtocol::TCP, 14), tcp(34)]);
+
+        assert_eq!(transport_spans(&packet), vec![Some(Span::new(34, 20))]);
+    }
+
+    #[test]
+    fn ipv6_extensions_are_skipped() {
+        let packet = packet(&[
+            ethernet(),
+            ipv6(14),
+            hop_by_hop(54),
+            ipv6_fragment(0, 62),
+            tcp(70),
+        ]);
+
+        assert_eq!(transport_spans(&packet), vec![Some(Span::new(70, 20))]);
+    }
+
+    #[test]
+    fn non_first_fragment_has_no_transport() {
+        let packet = packet(&[ethernet(), ipv6(14), ipv6_fragment(185, 54)]);
+
+        assert_eq!(transport_spans(&packet), vec![None]);
+    }
+
+    #[test]
+    fn ip_carrying_ip_has_no_transport() {
+        assert_eq!(
+            transport_spans(&three_ip_layers()),
+            vec![None, None, Some(Span::new(94, 20))]
+        );
+    }
+
+    #[test]
+    fn tunnel_over_udp_pairs_each_layer_with_its_own_transport() {
+        // VXLAN-like: outer IPv4 and UDP, then an inner frame with its own
+        // IPv4 and TCP
+        let packet = packet(&[
+            ethernet(),
+            ipv4(1, 2, IpProtocol::UDP, 14),
+            udp(34),
+            ethernet(),
+            ipv4(3, 4, IpProtocol::TCP, 56),
+            tcp(76),
+        ]);
+
+        assert_eq!(
+            transport_spans(&packet),
+            vec![Some(Span::new(34, 8)), Some(Span::new(76, 20))]
+        );
+
+        let (ip, transport) = packet.innermost_ip_and_transport().unwrap();
+        assert_eq!(ip.source(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)));
+        assert_eq!(transport.map(|t| t.span()), Some(Span::new(76, 20)));
+    }
+
+    #[test]
+    fn no_ip_layer() {
+        let packet = packet(&[ethernet()]);
+
+        assert_eq!(packet.ip_layers().count(), 0);
+        assert_eq!(packet.innermost_ip_and_transport(), None);
     }
 }

@@ -66,7 +66,53 @@ impl TransportHeader {
     }
 }
 
+/// Iterator over the IP layers of a packet: each IP header with the
+/// transport header that belongs to it (see [`Packet::ip_layers`]).
+///
+/// [`Packet::ip_layers`]: crate::protocols::Packet::ip_layers
+pub(crate) struct IpLayers<'a> {
+    /// Headers not examined yet, starting right after the last IP header
+    /// returned
+    rest: &'a [Header],
+}
+
+impl<'a> IpLayers<'a> {
+    pub(crate) fn new(headers: &'a [Header]) -> Self {
+        IpLayers { rest: headers }
+    }
+}
+
+impl Iterator for IpLayers<'_> {
+    type Item = (IpHeader, Option<TransportHeader>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // Advance past the IP header only, not its transport header: a tunneled
+        // IP header may follow the transport (e.g. UDP carrying VXLAN).
+        let (i, ip) = self
+            .rest
+            .iter()
+            .enumerate()
+            .find_map(|(i, h)| h.as_ip().map(|ip| (i, ip)))?;
+
+        self.rest = &self.rest[i + 1..];
+
+        let transport = self
+            .rest
+            .iter()
+            .find(|h| !h.is_ipv6_extension())
+            .and_then(Header::as_transport);
+
+        Some((ip, transport))
+    }
+}
+
 impl Header {
+    /// Returns true for an IPv6 extension header (Fragment included): the
+    /// headers that may sit between IPv6 and its transport header
+    pub(crate) fn is_ipv6_extension(&self) -> bool {
+        matches!(self, Header::Ipv6Fragment(_) | Header::Ipv6Extension(_))
+    }
+
     /// Returns this header as an IP header, if it is one
     pub fn as_ip(&self) -> Option<IpHeader> {
         match *self {
