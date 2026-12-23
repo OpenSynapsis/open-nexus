@@ -214,6 +214,7 @@ mod tests {
         let header = Header::Icmpv4(Icmpv4 {
             icmp_type: Icmpv4Type::ECHO_REQUEST,
             code: 0,
+            rest_of_header: [0, 1, 0, 1],
             span: Span::new(34, 8),
         });
 
@@ -226,6 +227,7 @@ mod tests {
         let header = Header::Icmpv6(Icmpv6 {
             icmp_type: Icmpv6Type::NEIGHBOR_SOLICITATION,
             code: 0,
+            rest_of_header: [0; 4],
             span: Span::new(54, 8),
         });
 

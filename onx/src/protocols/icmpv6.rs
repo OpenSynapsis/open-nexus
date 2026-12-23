@@ -114,6 +114,9 @@ pub struct Icmpv6 {
     pub icmp_type: Icmpv6Type,
     /// Message code, whose meaning depends on the type
     pub code: u8,
+    /// Bytes 5 to 8 of the header, whose meaning depends on the type (e.g.
+    /// identifier and sequence number for Echo)
+    pub rest_of_header: [u8; 4],
     /// Position of the header in the raw packet
     pub span: Span,
 }
@@ -133,10 +136,23 @@ impl Icmpv6 {
         let icmpv6 = Icmpv6 {
             icmp_type: Icmpv6Type::from(header_slice.type_u8()),
             code: header_slice.code_u8(),
+            rest_of_header: header_slice.bytes5to8(),
             span: Span::new(offset, Icmpv6::LEN),
         };
 
         Ok((icmpv6, Next::End))
+    }
+
+    /// Returns the identifier of an Echo Request or Echo Reply (bytes 5-6),
+    /// shared by a request and its reply; `None` for any other type.
+    pub fn echo_identifier(&self) -> Option<u16> {
+        match self.icmp_type {
+            Icmpv6Type::ECHO_REQUEST | Icmpv6Type::ECHO_REPLY => Some(u16::from_be_bytes([
+                self.rest_of_header[0],
+                self.rest_of_header[1],
+            ])),
+            _ => None,
+        }
     }
 
     /// Describes the message from its type and code, e.g. "port
@@ -175,9 +191,10 @@ impl Icmpv6 {
 mod tests {
     use super::*;
 
-    /// 8-byte ICMPv6 header with the given type and code
+    /// 8-byte ICMPv6 header with the given type and code; bytes 5-8 hold
+    /// identifier 0xbeef and sequence 7, as for Echo
     fn header(icmp_type: u8, code: u8) -> Vec<u8> {
-        vec![icmp_type, code, 0, 0, 0, 0, 0, 0]
+        vec![icmp_type, code, 0, 0, 0xbe, 0xef, 0, 7]
     }
 
     fn icmpv6(icmp_type: u8, code: u8) -> Icmpv6 {
@@ -190,6 +207,7 @@ mod tests {
 
         assert_eq!(icmpv6.icmp_type, Icmpv6Type::MLDV2_REPORT);
         assert_eq!(icmpv6.code, 0);
+        assert_eq!(icmpv6.rest_of_header, [0xbe, 0xef, 0, 7]);
         assert_eq!(icmpv6.span, Span::new(62, 8));
         assert_eq!(next, Next::End);
     }
@@ -244,5 +262,19 @@ mod tests {
             Some("multicast listener report")
         );
         assert_eq!(icmpv6(200, 0).description(), None);
+    }
+
+    #[test]
+    fn echo_identifier_of_request_and_reply() {
+        assert_eq!(icmpv6(128, 0).echo_identifier(), Some(0xbeef));
+        assert_eq!(icmpv6(129, 0).echo_identifier(), Some(0xbeef));
+    }
+
+    #[test]
+    fn no_echo_identifier_for_other_types() {
+        // Same bytes, but an MLDv2 Report does not carry an Echo identifier
+        assert_eq!(icmpv6(143, 0).echo_identifier(), None);
+        // ICMPv4 Echo Request number, unassigned in ICMPv6
+        assert_eq!(icmpv6(8, 0).echo_identifier(), None);
     }
 }

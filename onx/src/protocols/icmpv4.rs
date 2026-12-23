@@ -77,6 +77,9 @@ pub struct Icmpv4 {
     pub icmp_type: Icmpv4Type,
     /// Message code, whose meaning depends on the type
     pub code: u8,
+    /// Bytes 5 to 8 of the header, whose meaning depends on the type (e.g.
+    /// identifier and sequence number for Echo)
+    pub rest_of_header: [u8; 4],
     /// Position of the header in the raw packet
     pub span: Span,
 }
@@ -96,10 +99,23 @@ impl Icmpv4 {
         let icmpv4 = Icmpv4 {
             icmp_type: Icmpv4Type::from(header_slice.type_u8()),
             code: header_slice.code_u8(),
+            rest_of_header: header_slice.bytes5to8(),
             span: Span::new(offset, Icmpv4::LEN),
         };
 
         Ok((icmpv4, Next::End))
+    }
+
+    /// Returns the identifier of an Echo Request or Echo Reply (bytes 5-6),
+    /// shared by a request and its reply; `None` for any other type.
+    pub fn echo_identifier(&self) -> Option<u16> {
+        match self.icmp_type {
+            Icmpv4Type::ECHO_REQUEST | Icmpv4Type::ECHO_REPLY => Some(u16::from_be_bytes([
+                self.rest_of_header[0],
+                self.rest_of_header[1],
+            ])),
+            _ => None,
+        }
     }
 
     /// Describes the message from its type and code, e.g. "port
@@ -142,6 +158,7 @@ mod tests {
 
         assert_eq!(icmpv4.icmp_type, Icmpv4Type::ECHO_REQUEST);
         assert_eq!(icmpv4.code, 0);
+        assert_eq!(icmpv4.rest_of_header, [0x12, 0x34, 0, 1]);
         assert_eq!(icmpv4.span, Span::new(34, 8));
         assert_eq!(next, Next::End);
     }
@@ -201,5 +218,18 @@ mod tests {
         assert_eq!(icmpv4(42, 0).description(), None);
         // Redirect is a known type, but not described
         assert_eq!(icmpv4(5, 1).description(), None);
+    }
+
+    #[test]
+    fn echo_identifier_of_request_and_reply() {
+        // header(): identifier 0x1234, sequence 1
+        assert_eq!(icmpv4(8, 0).echo_identifier(), Some(0x1234));
+        assert_eq!(icmpv4(0, 0).echo_identifier(), Some(0x1234));
+    }
+
+    #[test]
+    fn no_echo_identifier_for_other_types() {
+        assert_eq!(icmpv4(3, 3).echo_identifier(), None);
+        assert_eq!(icmpv4(11, 0).echo_identifier(), None);
     }
 }
