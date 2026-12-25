@@ -441,6 +441,43 @@ mod tests {
         assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Ipv4)));
     }
 
+    // MAX_DEPTH: the header stack is bounded, whatever the packet claims
+
+    /// Ethernet frame carrying `depth` nested IPv4 headers (IP-in-IP), the
+    /// innermost one carrying [`UDP`]: `depth + 2` headers in total
+    fn nested_ipv4(depth: usize) -> Vec<u8> {
+        assert!(depth >= 1);
+        let mut packet = ipv4([10, 0, 0, 1], [10, 0, 0, 2], 17, &UDP);
+        for _ in 1..depth {
+            packet = ipv4([10, 0, 0, 1], [10, 0, 0, 2], 4, &packet);
+        }
+        ethernet(0x0800, &packet)
+    }
+
+    #[test]
+    fn nested_packet_that_fills_the_stack_decodes_fully() {
+        // Exactly MAX_DEPTH headers: not too deep
+        let frame = nested_ipv4(MAX_DEPTH - 2);
+
+        let (headers, stopped) = dissect(&frame, LinkType::Ethernet);
+
+        assert_eq!(headers.len(), MAX_DEPTH);
+        assert_eq!(headers.last().map(Header::kind), Some(HeaderKind::Udp));
+        assert_eq!(stopped, None);
+    }
+
+    #[test]
+    fn nested_packet_deeper_than_the_stack_stops() {
+        // One header more than fits: the first MAX_DEPTH headers are kept
+        let frame = nested_ipv4(MAX_DEPTH - 1);
+
+        let (headers, stopped) = dissect(&frame, LinkType::Ethernet);
+
+        assert_eq!(headers.len(), MAX_DEPTH);
+        assert_eq!(headers.last().map(Header::kind), Some(HeaderKind::Ipv4));
+        assert_eq!(stopped, Some(Stop::TooDeep));
+    }
+
     #[test]
     fn raw_packet_decode_keeps_metadata() {
         let raw = RawPacket::new(
