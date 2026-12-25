@@ -91,10 +91,14 @@ impl IpProtocol {
     pub const ICMP: IpProtocol = IpProtocol(1);
     /// Internet Group Management Protocol
     pub const IGMP: IpProtocol = IpProtocol(2);
+    /// IPv4 encapsulation (IP-in-IP, RFC 2003): an IPv4 packet follows
+    pub const IPV4: IpProtocol = IpProtocol(4);
     /// Transmission Control Protocol
     pub const TCP: IpProtocol = IpProtocol(6);
     /// User Datagram Protocol
     pub const UDP: IpProtocol = IpProtocol(17);
+    /// IPv6 encapsulation (6in4, RFC 4213): an IPv6 packet follows
+    pub const IPV6: IpProtocol = IpProtocol(41);
     /// IPv6 Routing extension header
     pub const IPV6_ROUTE: IpProtocol = IpProtocol(43);
     /// IPv6 Fragment extension header
@@ -112,8 +116,10 @@ impl IpProtocol {
             IpProtocol::IPV6_HOPOPT => Some("IPv6 Hop-by-Hop"),
             IpProtocol::ICMP => Some("ICMP"),
             IpProtocol::IGMP => Some("IGMP"),
+            IpProtocol::IPV4 => Some("IPv4 encapsulation"),
             IpProtocol::TCP => Some("TCP"),
             IpProtocol::UDP => Some("UDP"),
+            IpProtocol::IPV6 => Some("IPv6 encapsulation"),
             IpProtocol::IPV6_ROUTE => Some("IPv6 Routing"),
             IpProtocol::IPV6_FRAG => Some("IPv6 Fragment"),
             IpProtocol::ICMPV6 => Some("ICMPv6"),

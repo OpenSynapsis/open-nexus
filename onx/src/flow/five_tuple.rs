@@ -431,6 +431,59 @@ mod tests {
         assert_eq!(key.transport(), TransportKey::Other(IpProtocol::UDP));
     }
 
+    /// 20-byte IPv4 header (192.168.0.`from` -> 192.168.0.`to`) carrying
+    /// `payload`, to be tunneled inside [`frame`]
+    fn inner_ipv4(from: u8, to: u8, protocol: u8, payload: &[u8]) -> Vec<u8> {
+        let total_len = u16::try_from(20 + payload.len()).unwrap();
+        let mut bytes = vec![0x45, 0];
+        bytes.extend_from_slice(&total_len.to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 0, 0, 64, protocol, 0, 0]);
+        bytes.extend_from_slice(&[192, 168, 0, from, 192, 168, 0, to]);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    #[test]
+    fn extract_innermost_tcp_through_ip_in_ip() {
+        // Outer 10.0.0.1 -> 10.0.0.2 (protocol 4), inner 192.168.0.2 -> .1
+        let inner = inner_ipv4(2, 1, 6, &tcp(445, 49152));
+        let packet = frame(1, 2, 4, 0, &inner);
+
+        let (key, direction) = InnermostFiveTuple.extract(&packet).unwrap();
+
+        assert_eq!(
+            (key.a(), key.b()),
+            (
+                IpAddr::from([192, 168, 0, 1]),
+                IpAddr::from([192, 168, 0, 2])
+            )
+        );
+        assert_eq!(
+            key.transport(),
+            TransportKey::Tcp {
+                a_port: 49152,
+                b_port: 445
+            }
+        );
+        // The direction follows the inner packet, not the tunnel
+        assert_eq!(direction, Direction::Reverse);
+    }
+
+    #[test]
+    fn tunnel_layers_carry_the_inner_protocol() {
+        let inner = inner_ipv4(1, 2, 17, &udp(53000, 53));
+        let packet = frame(1, 2, 4, 0, &inner);
+
+        let layers: Vec<_> = packet.ip_layers().collect();
+
+        assert_eq!(layers.len(), 2);
+        // The outer layer announces IPv4 and has no transport header of its own
+        assert_eq!(layers[0].protocol, IpProtocol::IPV4);
+        assert!(layers[0].transport.is_none());
+        assert_eq!(layers[1].protocol, IpProtocol::UDP);
+        assert!(layers[1].transport.is_some());
+    }
+
     #[test]
     fn no_key_without_ip() {
         let packet = RawPacket::new(

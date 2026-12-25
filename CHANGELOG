@@ -80,6 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `InnermostFiveTuple` (`flow`): the built-in extractor, the 5-tuple of
     the innermost IP layer; a non-first fragment is keyed by addresses and
     protocol
+  - `RawPacket::decode()` decodes IP tunnels: IP-in-IP and 4in6 (protocol
+    4, `IpProtocol::IPV4`) and 6in4 / 6in6 (protocol 41, `IpProtocol::IPV6`);
+    the inner IP header is a separate header in the stack, so
+    `InnermostFiveTuple` keys a tunneled packet by its inner 5-tuple
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in

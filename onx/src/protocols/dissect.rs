@@ -60,6 +60,13 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
                 Ipv6Extension::decode(bytes, offset, Ipv6ExtensionKind::DestinationOptions),
                 Header::Ipv6Extension,
             ),
+            // IP tunnels: the protocol field announces another IP header
+            Next::IpProtocol(IpProtocol::IPV4) => {
+                as_header(Ipv4::decode(bytes, offset), Header::Ipv4)
+            }
+            Next::IpProtocol(IpProtocol::IPV6) => {
+                as_header(Ipv6::decode(bytes, offset), Header::Ipv6)
+            }
             Next::IpProtocol(IpProtocol::UDP) => as_header(Udp::decode(bytes, offset), Header::Udp),
             Next::IpProtocol(IpProtocol::TCP) => as_header(Tcp::decode(bytes, offset), Header::Tcp),
             Next::IpProtocol(IpProtocol::ICMP) => {
@@ -316,6 +323,122 @@ mod tests {
             stopped,
             Some(Stop::UnsupportedLinkType(LinkType::Other(147)))
         );
+    }
+
+    // Tunnels: an IP header whose protocol field announces another IP header
+
+    /// 20-byte IPv4 header (`source` -> `destination`, not fragmented)
+    /// carrying `payload` with the given protocol
+    fn ipv4(source: [u8; 4], destination: [u8; 4], protocol: u8, payload: &[u8]) -> Vec<u8> {
+        let total_len = u16::try_from(20 + payload.len()).unwrap();
+        let mut bytes = vec![0x45, 0];
+        bytes.extend_from_slice(&total_len.to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 0, 0, 64, protocol, 0, 0]);
+        bytes.extend_from_slice(&source);
+        bytes.extend_from_slice(&destination);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// 40-byte IPv6 header (2001:db8::1 -> 2001:db8::2) carrying `payload`
+    /// with the given next header
+    fn ipv6(next_header: u8, payload: &[u8]) -> Vec<u8> {
+        let payload_len = u16::try_from(payload.len()).unwrap();
+        let mut bytes = vec![0x60, 0, 0, 0];
+        bytes.extend_from_slice(&payload_len.to_be_bytes());
+        bytes.extend_from_slice(&[next_header, 64]);
+        bytes.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        bytes.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// Ethernet header with the given EtherType, followed by `payload`
+    fn ethernet(ether_type: u16, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0xff; 6];
+        bytes.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
+        bytes.extend_from_slice(&ether_type.to_be_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// 8-byte UDP header, port 53000 -> 53, no payload
+    const UDP: [u8; 8] = [0xcf, 0x08, 0, 53, 0, 8, 0, 0];
+
+    #[test]
+    fn ip_in_ip() {
+        let inner = ipv4([192, 168, 0, 1], [192, 168, 0, 2], 17, &UDP);
+        let outer = ipv4([10, 0, 0, 1], [10, 0, 0, 2], 4, &inner);
+
+        let (headers, stopped) = dissect(&ethernet(0x0800, &outer), LinkType::Ethernet);
+
+        assert_eq!(stopped, None);
+        assert_eq!(
+            kinds(&headers),
+            vec![
+                HeaderKind::Ethernet,
+                HeaderKind::Ipv4,
+                HeaderKind::Ipv4,
+                HeaderKind::Udp
+            ]
+        );
+        // The inner IPv4 header starts right after the outer one
+        assert_eq!(headers[2].span(), Span::new(34, 20));
+    }
+
+    #[test]
+    fn ipv6_in_ipv4() {
+        let inner = ipv6(17, &UDP);
+        let outer = ipv4([10, 0, 0, 1], [10, 0, 0, 2], 41, &inner);
+
+        let (headers, stopped) = dissect(&ethernet(0x0800, &outer), LinkType::Ethernet);
+
+        assert_eq!(stopped, None);
+        assert_eq!(
+            kinds(&headers),
+            vec![
+                HeaderKind::Ethernet,
+                HeaderKind::Ipv4,
+                HeaderKind::Ipv6,
+                HeaderKind::Udp
+            ]
+        );
+    }
+
+    #[test]
+    fn ipv4_in_ipv6() {
+        // Same protocol number (4) behind an IPv6 header: the dispatch does
+        // not depend on the version of the outer header
+        let inner = ipv4([192, 168, 0, 1], [192, 168, 0, 2], 17, &UDP);
+        let outer = ipv6(4, &inner);
+
+        let (headers, stopped) = dissect(&ethernet(0x86dd, &outer), LinkType::Ethernet);
+
+        assert_eq!(stopped, None);
+        assert_eq!(
+            kinds(&headers),
+            vec![
+                HeaderKind::Ethernet,
+                HeaderKind::Ipv6,
+                HeaderKind::Ipv4,
+                HeaderKind::Udp
+            ]
+        );
+    }
+
+    #[test]
+    fn ip_in_ip_with_a_truncated_inner_header() {
+        // The outer header is kept, the inner one is reported as truncated
+        let inner = ipv4([192, 168, 0, 1], [192, 168, 0, 2], 17, &UDP);
+        let outer = ipv4([10, 0, 0, 1], [10, 0, 0, 2], 4, &inner[..10]);
+
+        let (headers, stopped) = dissect(&ethernet(0x0800, &outer), LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
+        );
+        assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Ipv4)));
     }
 
     #[test]
