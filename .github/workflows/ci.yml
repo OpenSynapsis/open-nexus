@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC: latest-deps
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # What every commit must pass, with the locked dependency versions
+  check:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain pinned in rust-toolchain.toml
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@just
+      - uses: Swatinem/rust-cache@v2
+      # Sample captures, downloaded by the tests from the Wireshark wiki
+      - uses: actions/cache@v4
+        with:
+          path: tests/data/*.pcap*
+          key: captures-${{ hashFiles('tests/data/manifest.json') }}
+      - run: just check
+
+  # The newest dependency versions allowed by Cargo.toml, as a fresh
+  # `cargo install` gets them; the updated Cargo.lock is not committed
+  latest-deps:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@just
+      - run: cargo update
+      - uses: actions/cache@v4
+        with:
+          path: tests/data/*.pcap*
+          key: captures-${{ hashFiles('tests/data/manifest.json') }}
+      - run: just test
