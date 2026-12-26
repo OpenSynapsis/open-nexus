@@ -15,6 +15,7 @@ use time::OffsetDateTime;
 use std::{
     fs::File,
     io::{self, BufReader, Read, Seek},
+    iter::FusedIterator,
     path::Path,
 };
 
@@ -57,22 +58,30 @@ impl<R: Read> PacketSource for PcapSource<R> {
             reader: self.reader,
             link_type,
             next_id: PacketId::FIRST,
+            failed: false,
         }
     }
 }
 
 /// Iterator over packets from a PCAP file
+///
+/// Ends after the first error (see [`PacketSource::packets`]).
 pub struct PcapPacketIter<R: Read> {
     reader: PcapReader<R>,
     link_type: LinkType,
     /// Identity given to the next packet read
     next_id: PacketId,
+    /// An error was returned: the reader cannot go on
+    failed: bool,
 }
 
 impl<R: Read> Iterator for PcapPacketIter<R> {
     type Item = Result<RawPacket, PcapError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
         match self.reader.next_packet() {
             Some(Ok(pkt)) => {
                 let id = self.next_id;
@@ -93,11 +102,16 @@ impl<R: Read> Iterator for PcapPacketIter<R> {
 
                 Some(Ok(packet))
             }
-            Some(Err(e)) => Some(Err(PcapError::from_reader(e))),
+            Some(Err(e)) => {
+                self.failed = true;
+                Some(Err(PcapError::from_reader(e)))
+            }
             None => None,
         }
     }
 }
+
+impl<R: Read> FusedIterator for PcapPacketIter<R> {}
 
 /// Error type for PCAP operations
 ///
@@ -122,7 +136,8 @@ pub enum PcapError {
 }
 
 impl PcapError {
-    /// Convert an error from the `pcap-file` reader, recognizing truncated files
+    /// Convert an error from the `pcap-file` reader, recognizing truncated
+    /// files and packets on an undescribed interface
     fn from_reader(e: pcap_file::PcapError) -> Self {
         match e {
             pcap_file::PcapError::IncompleteBuffer => PcapError::Truncated,
@@ -131,6 +146,9 @@ impl PcapError {
             {
                 PcapError::Truncated
             }
+            // The parser rejects a packet block whose interface was never
+            // described, before the block reaches us
+            pcap_file::PcapError::InvalidInterfaceId(id) => PcapError::MissingInterface(id),
             other => PcapError::ReadError(other),
         }
     }
@@ -172,21 +190,40 @@ impl<R: Read> PacketSource for PcapNgSource<R> {
         PcapNgPacketIter {
             reader: self.reader,
             next_id: PacketId::FIRST,
+            failed: false,
         }
     }
 }
 
 /// Iterator over packets from a PCAPNG file
+///
+/// Ends after the first error (see [`PacketSource::packets`]).
 pub struct PcapNgPacketIter<R: Read> {
     reader: PcapNgReader<R>,
     /// Identity given to the next packet read
     next_id: PacketId,
+    /// An error was returned: the reader cannot go on
+    failed: bool,
 }
 
 impl<R: Read> Iterator for PcapNgPacketIter<R> {
     type Item = Result<RawPacket, PcapError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let item = self.read_packet()?;
+        self.failed = item.is_err();
+        Some(item)
+    }
+}
+
+impl<R: Read> FusedIterator for PcapNgPacketIter<R> {}
+
+impl<R: Read> PcapNgPacketIter<R> {
+    /// Read blocks until the next packet, the end of the file or an error
+    fn read_packet(&mut self) -> Option<Result<RawPacket, PcapError>> {
         loop {
             let block = self.reader.next_block()?;
             match block {
@@ -239,6 +276,8 @@ impl<R: Read> Iterator for AnyPacketIter<R> {
         }
     }
 }
+
+impl<R: Read> FusedIterator for AnyPacketIter<R> {}
 
 pub enum AnyPacketSource<R: Read> {
     Pcap(PcapSource<R>),
@@ -382,6 +421,17 @@ mod tests {
     }
 
     #[test]
+    fn reading_ends_after_an_error() {
+        let bytes = pcap_bytes(3);
+        let truncated = &bytes[..bytes.len() - 2];
+        let mut packets = PcapSource::new(truncated).unwrap().packets();
+
+        assert!(matches!(packets.nth(2), Some(Err(PcapError::Truncated))));
+        assert!(packets.next().is_none());
+        assert!(packets.next().is_none());
+    }
+
+    #[test]
     fn missing_file_is_an_io_error() {
         let result = read_capture_file("does/not/exist.pcap");
 
@@ -406,6 +456,94 @@ mod tests {
             Some(CaptureFormat::PcapNg)
         );
         assert_eq!(CaptureFormat::detect(*b"GIF8"), None);
+    }
+
+    // PCAPNG fixtures, little-endian. A block is: type, total length, body,
+    // total length again.
+
+    /// One PCAPNG block with the given type and body (a multiple of 4 bytes)
+    fn pcapng_block(block_type: u32, body: &[u8]) -> Vec<u8> {
+        let total_len = u32::try_from(12 + body.len()).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&block_type.to_le_bytes());
+        bytes.extend_from_slice(&total_len.to_le_bytes());
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(&total_len.to_le_bytes());
+        bytes
+    }
+
+    /// Section Header Block: byte-order magic, version 1.0, unknown section length
+    fn section_header() -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x1a2b3c4du32.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&(-1i64).to_le_bytes());
+        pcapng_block(0x0a0d0d0a, &body)
+    }
+
+    /// Interface Description Block: Ethernet, no snaplen limit
+    fn ethernet_interface() -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&1u16.to_le_bytes()); // link type
+        body.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        body.extend_from_slice(&0u32.to_le_bytes()); // snaplen
+        pcapng_block(1, &body)
+    }
+
+    /// Enhanced Packet Block on interface `interface_id`, 4 bytes of data
+    fn enhanced_packet(interface_id: u32) -> Vec<u8> {
+        let mut body = Vec::new();
+        // Interface id, timestamp (high, low), captured length, original length
+        for field in [interface_id, 0, 0, 4, 4] {
+            body.extend_from_slice(&field.to_le_bytes());
+        }
+        body.extend_from_slice(&[0xaa; 4]);
+        pcapng_block(6, &body)
+    }
+
+    #[test]
+    fn pcapng_packets_are_numbered_from_one() {
+        let bytes = [
+            section_header(),
+            ethernet_interface(),
+            enhanced_packet(0),
+            enhanced_packet(0),
+        ]
+        .concat();
+        let numbers: Vec<u64> = PcapNgSource::new(&bytes[..])
+            .unwrap()
+            .packets()
+            .map(|p| p.unwrap().id().number())
+            .collect();
+
+        assert_eq!(numbers, vec![1, 2]);
+    }
+
+    #[test]
+    fn packet_on_a_missing_interface_ends_reading() {
+        // Only interface 0 is described: the second packet cannot be read.
+        // The reader cannot skip it, so reading ends with an error, as in
+        // Wireshark; the third packet is never returned
+        let bytes = [
+            section_header(),
+            ethernet_interface(),
+            enhanced_packet(0),
+            enhanced_packet(1),
+            enhanced_packet(0),
+        ]
+        .concat();
+        // Bounded with `take`: if the iterator did not end after an error,
+        // `collect` would never return
+        let packets: Vec<Result<RawPacket, PcapError>> = PcapNgSource::new(&bytes[..])
+            .unwrap()
+            .packets()
+            .take(10)
+            .collect();
+
+        assert_eq!(packets.len(), 2);
+        assert!(matches!(&packets[0], Ok(packet) if packet.id().number() == 1));
+        assert!(matches!(packets[1], Err(PcapError::MissingInterface(1))));
     }
 
     #[test]

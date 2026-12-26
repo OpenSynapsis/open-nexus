@@ -102,6 +102,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - A missing or unreadable capture file is reported as an I/O error instead
     of "Unsupported file format"; the file is opened once instead of three times
   - `onx packets stats` aligns its counts whatever the length of the labels
+  - Packet iterators end after an error instead of returning the same error
+    forever: a PCAPNG packet on an undescribed interface made a caller that
+    skips errors (e.g. `collect()`) loop endlessly
+  - A PCAPNG packet on an undescribed interface is reported as
+    `PcapError::MissingInterface` instead of a generic read error
 
 ### Changed
   - **Breaking:** `NxPacket` renamed to `RawPacket`, `NxPacketFormat` to `DisplayFormat`,
@@ -115,6 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **Breaking:** `PcapError` and `LinkType` are `#[non_exhaustive]`: a `match`
     on them outside onx needs a wildcard arm, so variants can be added later
     without a breaking change.
+  - **Breaking:** `PacketSource::PacketIter` must implement `FusedIterator`:
+    after `None`, and after an error, `next()` keeps returning `None`.
 
 ### Removed
   - **Breaking:** `PcapSource::is_pcap_file` and `PcapNgSource::is_pcapng_file`.
