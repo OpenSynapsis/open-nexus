@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     `InnermostFiveTuple` keys a tunneled packet by its inner 5-tuple
   - `IpHeader::packet_len()`: the length of the IP packet announced by its
     header (IPv4 total length, IPv6 fixed header plus payload length)
+  - `RawPacket::decode()` stops at the end of the IP packet announced by its
+    header: bytes after it (Ethernet padding, trailers) are never decoded as
+    a header, and an inner IP packet cannot extend past its outer one
   - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
     `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
   - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in

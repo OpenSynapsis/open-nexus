@@ -1,5 +1,7 @@
 //! The dissection loop: from raw bytes to a stack of decoded headers
 
+use std::cmp::min;
+
 use arrayvec::ArrayVec;
 
 use crate::core::packet::{LinkType, RawPacket};
@@ -32,9 +34,10 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
     let mut headers: ArrayVec<Header, MAX_DEPTH> = ArrayVec::new();
     let mut next = Next::Link(link_type);
     let mut offset: u32 = 0;
+    let mut end: usize = data.len();
 
     loop {
-        let bytes = data.get(offset as usize..).unwrap_or_default();
+        let bytes = data.get(offset as usize..end).unwrap_or_default();
         let decoded = match next {
             Next::Link(LinkType::Ethernet) => {
                 as_header(Ethernet::decode(bytes, offset), Header::Ethernet)
@@ -93,6 +96,11 @@ fn dissect(data: &[u8], link_type: LinkType) -> (ArrayVec<Header, MAX_DEPTH>, Op
         match decoded {
             Ok((header, following)) => {
                 let len = header.span().len();
+
+                if let Some(ip) = header.as_ip() {
+                    end = min((ip.span().offset() + ip.packet_len()) as usize, end);
+                }
+
                 if headers.try_push(header).is_err() {
                     return (headers, Some(Stop::TooDeep));
                 };
@@ -439,6 +447,103 @@ mod tests {
             vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
         );
         assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Ipv4)));
+    }
+
+    // End bound: bytes past the IP packet (Ethernet padding) are not headers
+
+    #[test]
+    fn padded_frame_decodes_as_before() {
+        let frame = ethernet(0x0800, &ipv4([10, 0, 0, 1], [10, 0, 0, 2], 17, &UDP));
+        let padded = [frame, vec![0; 18]].concat();
+
+        let (headers, stopped) = dissect(&padded, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Udp]
+        );
+        assert_eq!(stopped, None);
+    }
+
+    #[test]
+    fn padding_after_an_empty_ipv4_payload_is_not_a_header() {
+        // The IPv4 header announces UDP but no payload (total length 20):
+        // the zeros after it are padding, not a UDP header
+        let frame = ethernet(0x0800, &ipv4([10, 0, 0, 1], [10, 0, 0, 2], 17, &[]));
+        let padded = [frame, vec![0; 26]].concat();
+
+        let (headers, stopped) = dissect(&padded, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
+        );
+        assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Udp)));
+    }
+
+    #[test]
+    fn padding_after_an_empty_ipv6_payload_is_not_a_header() {
+        let frame = ethernet(0x86dd, &ipv6(17, &[]));
+        let padded = [frame, vec![0; 8]].concat();
+
+        let (headers, stopped) = dissect(&padded, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv6]
+        );
+        assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Udp)));
+    }
+
+    #[test]
+    fn padding_after_an_empty_tunnel_is_truncated_not_malformed() {
+        // Zeros decoded as an inner IPv4 header would be malformed (version
+        // 0); they are outside the outer packet, so the inner header is
+        // missing: truncated
+        let frame = ethernet(0x0800, &ipv4([10, 0, 0, 1], [10, 0, 0, 2], 4, &[]));
+        let padded = [frame, vec![0; 26]].concat();
+
+        let (headers, stopped) = dissect(&padded, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
+        );
+        assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Ipv4)));
+    }
+
+    #[test]
+    fn inner_packet_cannot_extend_past_the_outer_packet() {
+        // The inner header announces 28 bytes (with UDP), but the outer
+        // packet only holds its 20-byte header: the UDP bytes that follow
+        // are outside the outer packet
+        let inner = ipv4([192, 168, 0, 1], [192, 168, 0, 2], 17, &UDP);
+        let outer = ipv4([10, 0, 0, 1], [10, 0, 0, 2], 4, &inner[..20]);
+        let frame = [ethernet(0x0800, &outer), UDP.to_vec()].concat();
+
+        let (headers, stopped) = dissect(&frame, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Ipv4]
+        );
+        assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Udp)));
+    }
+
+    #[test]
+    fn frame_cut_by_the_capture_is_still_truncated() {
+        // The IPv4 header announces more bytes than the frame holds: the
+        // frame end wins, and the cut UDP header is reported as truncated
+        let mut frame = ethernet(0x0800, &ipv4([10, 0, 0, 1], [10, 0, 0, 2], 17, &UDP));
+        frame.truncate(frame.len() - 4);
+
+        let (headers, stopped) = dissect(&frame, LinkType::Ethernet);
+
+        assert_eq!(
+            kinds(&headers),
+            vec![HeaderKind::Ethernet, HeaderKind::Ipv4]
+        );
+        assert_eq!(stopped, Some(Stop::Truncated(HeaderKind::Udp)));
     }
 
     // MAX_DEPTH: the header stack is bounded, whatever the packet claims
