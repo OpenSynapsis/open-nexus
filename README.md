@@ -108,7 +108,9 @@ or reorganized between releases.
 
 ## Development
 
-The tasks are in a [`justfile`](justfile) (install [`just`](https://github.com/casey/just)):
+The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml):
+`rustup` installs it on the first build. The tasks are in a
+[`justfile`](justfile) (install [`just`](https://github.com/casey/just)):
 
 ```bash
 just check      # what every commit must pass: formatting, clippy, tests, docs

@@ -1,0 +1,6 @@
+# Toolchain used to develop and check open-nexus. Pinned so that a new
+# rustfmt or clippy release cannot break a green build: upgrade it in its
+# own commit, fixing what the new lints report.
+[toolchain]
+channel = "1.99"
+components = ["rustfmt", "clippy"]
