@@ -7,96 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-26
+
+Packet decoding and flow keys: each packet is decoded into an ordered stack
+of typed headers, from Ethernet to TCP, UDP and ICMP, tunnels included, and
+a bidirectional 5-tuple flow key is computed from the decoded headers.
+
 ### Added
+
+**Decoding** (`protocols` module)
+
+  - `RawPacket::decode()` returns a `Packet`: packet metadata and its decoded
+    headers, outermost first, plus why decoding stopped early, if it did; at
+    most `MAX_DEPTH` (16) headers per packet. Decoding never fails: a
+    truncated or malformed packet keeps the headers decoded before the error
+  - `Header`, one variant per protocol, and `HeaderKind`, its kind without
+    the fields: `Ethernet` (with `MacAddr`), `Ipv4`, `Ipv6`, `Ipv6Fragment`,
+    `Ipv6Extension` (Hop-by-Hop, Routing, Destination Options:
+    `Ipv6ExtensionKind`), `Udp`, `Tcp`, `Icmpv4`, `Icmpv6`
+  - IPv4 and TCP options are included in the header's span but not parsed;
+    IPv6 extension headers are separate headers in the stack, located but
+    not parsed
+  - A non-first IP fragment (IPv4 or IPv6) ends decoding normally, without a
+    `Stop`: its payload is the middle of a datagram, not a header.
+    `Fragment`: the position of a packet in a fragmented datagram
+  - UDP, TCP and ICMP end decoding: their payload is not decoded
+  - IP tunnels: IP-in-IP and 4in6 (protocol 4, `IpProtocol::IPV4`), 6in4 and
+    6in6 (protocol 41, `IpProtocol::IPV6`); the inner IP header is a separate
+    header in the stack
+  - Decoding stops at the end of the IP packet announced by its header:
+    bytes after it (Ethernet padding, trailers) are never decoded as a
+    header, and an inner IP packet cannot extend past its outer one
+  - `Stop`: why decoding ended early (truncated, malformed, unsupported
+    protocol, too many nested headers)
+  - `Span`: position of a header in the raw bytes of its packet
+  - `EtherType` and `IpProtocol`: protocol numbers, known values as constants
+    (e.g. `IpProtocol::TCP`, `EtherType::ARP`, `IpProtocol::IGMP`, the IPv6
+    extension headers `IPV6_HOPOPT`, `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`,
+    and `IPV6_NONXT`)
+  - `TcpFlags`: the TCP control flags, combined with `|`, tested with
+    `contains`, displayed as `SYN,ACK`
+  - `Icmpv4Type` and `Icmpv6Type`, distinct types; `Icmpv4::description()`
+    and `Icmpv6::description()` name the message from its type and code;
+    `Icmpv6Type::is_error()`; `rest_of_header` (bytes 5 to 8, meaning
+    depends on the type) and `echo_identifier()` for Echo messages
+  - Navigation: `IpHeader` and `TransportHeader`, the IP or transport header
+    of a packet whatever its protocol (`Header::as_ip()`,
+    `Header::as_transport()`); `Packet::ip_headers()`,
+    `Packet::outermost_ip()`, `Packet::innermost_ip()`;
+    `IpHeader::packet_len()`, the packet length announced by the header
+  - `IpLayer`, `Packet::ip_layers()` and `Packet::innermost_ip_layer()`: each
+    IP header with the upper-layer protocol it carries (IPv6 extension
+    headers resolved) and the transport header directly after it, so a
+    tunneled packet never pairs inner addresses with outer ports
+  - `ProtocolStats`: headers decoded by kind and packets stopped early by
+    reason, most frequent first
+
+**Flow keys** (`flow` module)
+
+  - `FlowKeyExtractor`: the stateless computation of a packet's flow key,
+    with its `Direction`; any closure `Fn(&Packet) -> Option<(K, Direction)>`
+    is an extractor
+  - `FiveTuple` and `TransportKey`: the normalized 5-tuple; both directions
+    of a conversation give the same key, and ICMP Echo is keyed by its
+    identifier
+  - `InnermostFiveTuple`: the built-in extractor, the 5-tuple of the
+    innermost IP layer (a tunneled packet is keyed by its inner 5-tuple); a
+    non-first fragment is keyed by addresses and protocol
+
+**Capture**
+
+  - `PacketId` (`core::packet`): identity of a packet, its position in the
+    capture numbered from 1 like Wireshark frame numbers; `RawPacket::id()`
+  - `RawPacket::link_type()`
   - `CaptureStats` (`core::stats`): running capture statistics (packet count,
     bytes, first/last timestamp) computed in constant memory
   - `PcapError::Truncated`: a capture that ends in the middle of a packet is
     reported as truncated instead of a generic read error
-  - `PacketId` (`core::packet`): identity of a packet, its position in the
-    capture numbered from 1 like Wireshark frame numbers; `RawPacket::id()`
-  - `protocols` module, with the protocol number types `EtherType` and
-    `IpProtocol` (known values as constants, e.g. `IpProtocol::TCP`)
-  - `Span` (`protocols`): position of a header in the raw bytes of its packet
-  - `Stop` and `HeaderKind` (`protocols`): why decoding of a packet ended early
-    (truncated, malformed, unsupported protocol, too many nested headers)
-  - `LinkType` implements `Hash`
-  - `Header` (`protocols`): a decoded header, one variant per protocol;
-    `Ethernet` header and `MacAddr`
-  - `RawPacket::decode()` returns a `Packet` (`protocols`): packet metadata and
-    its decoded headers, outermost first, plus why decoding stopped early;
-    at most `MAX_DEPTH` (16) headers per packet
-  - `RawPacket::link_type()`
-  - `ProtocolStats` (`protocols`): headers decoded by kind and packets stopped
-    early by reason, most frequent first
-  - `onx packets stats` (`onx p s`): decode every packet of a capture and print
-    protocol statistics
-  - `HeaderKind`, `Stop` and `LinkType` implement `PartialOrd` and `Ord`
-  - `Ipv4` header (`Header::Ipv4`) and `Fragment`, the position of an IP packet
-    in a fragmented datagram
-  - `RawPacket::decode()` decodes IPv4 headers (options included in the span);
-    a non-first fragment ends decoding normally, without a `Stop`
-  - `Ipv6` header (`Header::Ipv6`): the fixed header; extension headers will be
-    separate headers in the stack
-  - `RawPacket::decode()` decodes the IPv6 fixed header
-  - `Ipv6Fragment` header (`Header::Ipv6Fragment`, `HeaderKind::Ipv6Fragment`):
-    the IPv6 Fragment extension header
-  - `RawPacket::decode()` decodes the IPv6 Fragment extension header; a
-    non-first fragment ends decoding normally
-  - `Ipv6Extension` header (`Header::Ipv6Extension`) and `Ipv6ExtensionKind`:
-    Hop-by-Hop, Routing and Destination Options headers, located but not
-    parsed; `HeaderKind::Ipv6Extension(kind)` counts them by kind
-  - `RawPacket::decode()` decodes the Hop-by-Hop, Routing and Destination
-    Options extension headers and continues with the header that follows
-  - `Udp` header (`Header::Udp`); `RawPacket::decode()` decodes UDP and ends
-    there: the payload is not decoded
-  - `Tcp` header (`Header::Tcp`), options included in its span but not
-    parsed; `RawPacket::decode()` decodes TCP and ends there
-  - `TcpFlags` (`protocols`): the TCP control flags, combined with `|`,
-    tested with `contains`, displayed as `SYN,ACK`
-  - `Icmpv4` header (`Header::Icmpv4`) and `Icmpv4Type`;
-    `RawPacket::decode()` decodes ICMPv4 and ends there;
-    `Icmpv4::description()` names the message from its type and code
-  - `Icmpv6` header (`Header::Icmpv6`) and `Icmpv6Type`, a type distinct
-    from `Icmpv4Type`; `RawPacket::decode()` decodes ICMPv6 and ends there;
-    `Icmpv6Type::is_error()` and `Icmpv6::description()`
-  - `IpHeader` and `TransportHeader` (`protocols`): the IP or transport
-    header of a packet, whatever its protocol; `Header::as_ip()`,
-    `Header::as_transport()`
-  - `Packet::ip_headers()`, `Packet::outermost_ip()` and
-    `Packet::innermost_ip()`: the IP layers of a packet, outermost first
-  - `IpLayer` (`protocols`), `Packet::ip_layers()` and
-    `Packet::innermost_ip_layer()`: each IP header with the upper-layer
-    protocol it carries (IPv6 extension headers resolved) and the transport
-    header directly after it, so a tunneled packet never pairs inner
-    addresses with outer ports
-  - `flow` module: `FlowKeyExtractor`, the stateless computation of a
-    packet's flow key, and `Direction`; any closure
-    `Fn(&Packet) -> Option<(K, Direction)>` is an extractor
-  - `Icmpv4::rest_of_header` and `Icmpv6::rest_of_header` (bytes 5 to 8,
-    meaning depends on the type); `echo_identifier()` for Echo messages
-  - `FiveTuple` and `TransportKey` (`flow`): the normalized 5-tuple flow
-    key; both directions of a conversation give the same key, and ICMP Echo
-    is keyed by its identifier
-  - `InnermostFiveTuple` (`flow`): the built-in extractor, the 5-tuple of
-    the innermost IP layer; a non-first fragment is keyed by addresses and
-    protocol
-  - `RawPacket::decode()` decodes IP tunnels: IP-in-IP and 4in6 (protocol
-    4, `IpProtocol::IPV4`) and 6in4 / 6in6 (protocol 41, `IpProtocol::IPV6`);
-    the inner IP header is a separate header in the stack, so
-    `InnermostFiveTuple` keys a tunneled packet by its inner 5-tuple
-  - `IpHeader::packet_len()`: the length of the IP packet announced by its
-    header (IPv4 total length, IPv6 fixed header plus payload length)
-  - `RawPacket::decode()` stops at the end of the IP packet announced by its
-    header: bytes after it (Ethernet padding, trailers) are never decoded as
-    a header, and an inner IP packet cannot extend past its outer one
-  - `IpProtocol` constants for the IPv6 extension headers (`IPV6_HOPOPT`,
-    `IPV6_ROUTE`, `IPV6_FRAG`, `IPV6_OPTS`) and `IPV6_NONXT`
-  - `EtherType::ARP` and `IpProtocol::IGMP` constants (shown by name in
-    `onx packets stats`)
+  - `LinkType` implements `Hash`; `HeaderKind`, `Stop` and `LinkType`
+    implement `PartialOrd` and `Ord`
+
+**CLI and documentation**
+
+  - `onx packets stats` (`onx p s`): decode every packet of a capture and
+    print protocol statistics, including the packets not fully decoded and
+    why
+  - API documentation for every public item, with examples tested as
+    doctests
 
 ### Fixed
-  - `onx read` streams packets instead of loading the whole capture in memory
-    (1 GB capture: peak RSS 1.19 GB -> 10 MB)
+  - `onx read` (now `onx capture info`) streams packets instead of loading
+    the whole capture in memory (1 GB capture: peak RSS 1.19 GB -> 10 MB)
   - `onx read` keeps and reports the packets read before an error, then exits
     with status 1, instead of discarding them
   - A missing or unreadable capture file is reported as an I/O error instead
@@ -127,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **Breaking:** `PcapSource::is_pcap_file` and `PcapNgSource::is_pcapng_file`.
     They returned `false` for a file that could not be read; use
     `read_capture_file`, which detects the format and reports I/O errors.
+  - **Breaking:** the empty `export` module, a placeholder with no items.
 
 ### Dependencies
   - Added etherparse 0.21.0 (used privately: no etherparse type in the public API)
