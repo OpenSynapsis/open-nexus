@@ -602,4 +602,86 @@ mod tests {
             vec![HeaderKind::Ethernet, HeaderKind::Ipv4, HeaderKind::Udp]
         );
     }
+
+    // Properties: whatever the bytes, decoding never panics and its result
+    // stays consistent with the frame
+
+    mod properties {
+        use proptest::collection::vec;
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::flow::{FlowKeyExtractor, InnermostFiveTuple};
+
+        /// Decode `data` as an Ethernet frame and check the invariants of
+        /// the result. A panic anywhere in decoding fails the property too.
+        fn check_decoding(data: Vec<u8>) -> Result<(), TestCaseError> {
+            let len = data.len();
+            let packet = RawPacket::new(
+                PacketId::FIRST,
+                OffsetDateTime::UNIX_EPOCH,
+                data,
+                len,
+                LinkType::Ethernet,
+            )
+            .decode();
+            let headers = packet.headers();
+
+            prop_assert!(headers.len() <= MAX_DEPTH);
+            // Headers are contiguous from the start of the frame, and inside it
+            let mut expected_offset = 0;
+            for header in headers {
+                let span = header.span();
+                prop_assert_eq!(span.offset(), expected_offset);
+                prop_assert!(span.range().end <= len);
+                expected_offset += span.len();
+            }
+            // Flow key extraction works on any decoded packet
+            let _ = InnermostFiveTuple.extract(&packet);
+            Ok(())
+        }
+
+        /// Any bytes: mostly stops at the Ethernet header or its EtherType
+        fn any_bytes() -> impl Strategy<Value = Vec<u8>> {
+            vec(any::<u8>(), 0..256)
+        }
+
+        /// An Ethernet header announcing IPv4 or IPv6, then random bytes:
+        /// reaches the IP decoders
+        fn ethernet_with_ip_ether_type() -> impl Strategy<Value = Vec<u8>> {
+            let ether_type = prop_oneof![Just(0x0800u16), Just(0x86dd)];
+            (ether_type, vec(any::<u8>(), 0..256))
+                .prop_map(|(ether_type, payload)| ethernet(ether_type, &payload))
+        }
+
+        /// A valid Ethernet + IPv4 frame whose protocol is one the decoder
+        /// dispatches (TCP, UDP, ICMP, ICMPv6, IP-in-IP, 6in4), then random
+        /// bytes: reaches the transport and tunnel decoders
+        fn ipv4_with_supported_protocol() -> impl Strategy<Value = Vec<u8>> {
+            let protocol = prop_oneof![Just(6u8), Just(17), Just(1), Just(58), Just(4), Just(41)];
+            (protocol, vec(any::<u8>(), 0..256)).prop_map(|(protocol, payload)| {
+                ethernet(
+                    0x0800,
+                    &ipv4([10, 0, 0, 1], [10, 0, 0, 2], protocol, &payload),
+                )
+            })
+        }
+
+        proptest! {
+            #[test]
+            fn decoding_any_bytes_is_consistent(data in any_bytes()) {
+                check_decoding(data)?;
+            }
+
+            #[test]
+            fn decoding_ip_frames_is_consistent(data in ethernet_with_ip_ether_type()) {
+                check_decoding(data)?;
+            }
+
+            #[test]
+            fn decoding_ipv4_payloads_is_consistent(data in ipv4_with_supported_protocol()) {
+                check_decoding(data)?;
+            }
+        }
+    }
 }

@@ -132,6 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Added etherparse 0.21.0 (used privately: no etherparse type in the public API)
   - Added arrayvec 0.7.8 (already a dependency of etherparse; not exposed in the
     public API)
+  - Added proptest 1.12 as a dev-dependency (property tests: decoding never
+    panics and stays consistent with the frame, whatever its bytes)
 
 ## [0.0.2] - 2026-02-15
 
