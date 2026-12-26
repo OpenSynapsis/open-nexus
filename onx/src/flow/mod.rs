@@ -35,6 +35,96 @@ pub enum Direction {
 /// earlier packets, such as TCP sessions, is a layer over an extractor.
 ///
 /// Any closure `Fn(&Packet) -> Option<(K, Direction)>` is an extractor.
+///
+/// # Examples
+///
+/// A named struct, reusable and configurable: built-in extractors such as
+/// [`InnermostFiveTuple`] are written this way. This one keys a packet by
+/// its pair of hosts, whatever the ports, on the outermost or the innermost
+/// IP layer:
+///
+/// ```
+/// use std::net::IpAddr;
+///
+/// use onx::flow::{Direction, FlowKeyExtractor};
+/// use onx::protocols::Packet;
+///
+/// struct HostPair {
+///     /// Use the outermost IP layer (a tunnel's endpoints) instead of the
+///     /// innermost one
+///     outermost: bool,
+/// }
+///
+/// impl FlowKeyExtractor for HostPair {
+///     type Key = (IpAddr, IpAddr);
+///
+///     fn extract(&self, packet: &Packet) -> Option<(Self::Key, Direction)> {
+///         let ip = if self.outermost {
+///             packet.outermost_ip()?
+///         } else {
+///             packet.innermost_ip()?
+///         };
+///         let (source, destination) = (ip.source(), ip.destination());
+///         // Normalized: both directions of a conversation get the same key
+///         if source <= destination {
+///             Some(((source, destination), Direction::Forward))
+///         } else {
+///             Some(((destination, source), Direction::Reverse))
+///         }
+///     }
+/// }
+///
+/// # use onx::core::packet::{LinkType, PacketId, RawPacket};
+/// # use time::OffsetDateTime;
+/// # // Ethernet + IPv4 (10.0.0.2 -> 10.0.0.1) + UDP (53 -> 53000)
+/// # let frame = [
+/// #     &[0xff; 6][..], &[0x02, 0, 0, 0, 0, 0x01, 0x08, 0x00],
+/// #     &[0x45, 0, 0, 28, 0, 1, 0, 0, 64, 17, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1],
+/// #     &[0, 53, 0xcf, 0x08, 0, 8, 0, 0],
+/// # ].concat();
+/// # let len = frame.len();
+/// # let packet =
+/// #     RawPacket::new(PacketId::FIRST, OffsetDateTime::UNIX_EPOCH, frame, len, LinkType::Ethernet)
+/// #         .decode();
+/// let (key, direction) = HostPair { outermost: false }.extract(&packet).unwrap();
+///
+/// assert_eq!(key, ("10.0.0.1".parse()?, "10.0.0.2".parse()?));
+/// assert_eq!(direction, Direction::Reverse);
+/// # Ok::<(), std::net::AddrParseError>(())
+/// ```
+///
+/// A closure, for a one-off key. This one keys a packet by the protocol
+/// carried by its innermost IP layer only, without direction:
+///
+/// ```
+/// use onx::flow::{Direction, FlowKeyExtractor};
+/// use onx::protocols::{IpProtocol, Packet};
+///
+/// // The parameter is annotated: the closure is stored in a variable
+/// // before being used as an extractor, so nothing else gives its type
+/// let by_protocol = |packet: &Packet| {
+///     let layer = packet.innermost_ip_layer()?;
+///     Some((layer.protocol, Direction::Forward))
+/// };
+///
+/// # use onx::core::packet::{LinkType, PacketId, RawPacket};
+/// # use time::OffsetDateTime;
+/// # // Ethernet + IPv4 (10.0.0.2 -> 10.0.0.1) + UDP (53 -> 53000)
+/// # let frame = [
+/// #     &[0xff; 6][..], &[0x02, 0, 0, 0, 0, 0x01, 0x08, 0x00],
+/// #     &[0x45, 0, 0, 28, 0, 1, 0, 0, 64, 17, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1],
+/// #     &[0, 53, 0xcf, 0x08, 0, 8, 0, 0],
+/// # ].concat();
+/// # let len = frame.len();
+/// # let packet =
+/// #     RawPacket::new(PacketId::FIRST, OffsetDateTime::UNIX_EPOCH, frame, len, LinkType::Ethernet)
+/// #         .decode();
+/// // The closure is a `FlowKeyExtractor`, through the blanket impl
+/// assert_eq!(
+///     by_protocol.extract(&packet),
+///     Some((IpProtocol::UDP, Direction::Forward))
+/// );
+/// ```
 pub trait FlowKeyExtractor {
     /// The flow key: owned, so it can be stored in an index
     type Key: Eq + Hash;
