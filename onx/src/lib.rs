@@ -1,18 +1,42 @@
-//! Open Nexus (onx) - Flow-based network packet capture and analysis
+//! Open Nexus (onx): flow-based network packet capture and analysis
 //!
-//! ⚠️ **Early Development**: This crate is under active development.
-//! APIs will change frequently until v0.1.0.
+//! ⚠️ **Early development** (v0.0.x): the API changes between releases
+//! until v0.1.0.
 //!
-//! ## What is Open Nexus?
+//! Traditional packet capture tools give you a list of packets. Open Nexus
+//! groups packets into **flows**, so that a capture can be filtered and
+//! analysed conversation by conversation.
 //!
-//! Traditional packet capture tools give you raw packet lists.
-//! Open Nexus indexes packets by flows, making filtering and analysis
-//! orders of magnitude faster.
+//! # From a capture file to flow keys
 //!
-//! ## Project Status
+//! A capture is read packet by packet, each packet is decoded into a stack
+//! of headers, and a flow key is computed from the decoded headers:
 //!
-//! Currently in initial development (v0.0.x). Basic structure is in place,
-//! core features are being implemented.
+//! ```no_run
+//! use onx::capture::{read_capture_file, PacketSource};
+//! use onx::flow::{FlowKeyExtractor, InnermostFiveTuple};
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let source = read_capture_file("capture.pcapng")?;
+//!     for raw in source.packets() {
+//!         let packet = raw?.decode();
+//!         if let Some((key, direction)) = InnermostFiveTuple.extract(&packet) {
+//!             println!("{} {:?} {:?}", packet.id(), key, direction);
+//!         }
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Modules
+//!
+//! - [`capture`]: read PCAP and PCAPNG files as [`RawPacket`](core::RawPacket)s
+//! - [`protocols`]: decode a packet into its headers
+//!   ([`RawPacket::decode`](core::RawPacket::decode)), from Ethernet to
+//!   TCP, UDP and ICMP, tunnels included
+//! - [`flow`]: compute the flow key of a decoded packet
+//!   ([`FlowKeyExtractor`](flow::FlowKeyExtractor))
+//! - [`core`]: packets as captured, and capture statistics
 
 #![warn(missing_docs)]
 
@@ -23,18 +47,3 @@ pub mod capture;
 pub mod protocols;
 
 pub mod flow;
-
-/// Export functionality module
-pub mod export {
-    // Placeholder for future implementation
-}
-
-#[cfg(test)]
-mod tests {
-
-    #[test]
-    fn it_works() {
-        // Basic smoke test
-        assert_eq!(2 + 2, 4);
-    }
-}
