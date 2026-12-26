@@ -20,5 +20,13 @@ lint:
 test:
     cargo test --workspace
 
-# Everything a commit must pass: formatting, lints and tests
-check: fmt-check lint test
+# Build the API documentation; warnings (e.g. broken links) are errors
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# Build the API documentation and open it in a browser
+doc-open:
+    cargo doc --workspace --no-deps --open
+
+# Everything a commit must pass: formatting, lints, tests and documentation
+check: fmt-check lint test doc

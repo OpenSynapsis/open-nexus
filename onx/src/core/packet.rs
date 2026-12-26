@@ -226,6 +226,7 @@ pub enum DisplayFormat {
     HexDump,
 }
 
+/// A [`RawPacket`] paired with a [`DisplayFormat`], for printing with `{}`
 pub struct RawPacketDisplay<'a> {
     packet: &'a RawPacket,
     format: DisplayFormat,

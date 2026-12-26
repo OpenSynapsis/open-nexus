@@ -10,7 +10,9 @@ use crate::protocols::{Header, Icmpv4, Icmpv6, IpProtocol, Ipv4, Ipv6, Span, Tcp
 /// this enum can rely on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IpHeader {
+    /// An IPv4 header
     V4(Ipv4),
+    /// An IPv6 fixed header
     V6(Ipv6),
 }
 
@@ -89,9 +91,13 @@ pub struct IpLayer {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportHeader {
+    /// A TCP header
     Tcp(Tcp),
+    /// A UDP header
     Udp(Udp),
+    /// An ICMPv4 header
     Icmpv4(Icmpv4),
+    /// An ICMPv6 header
     Icmpv6(Icmpv6),
 }
 

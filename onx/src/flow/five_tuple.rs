@@ -24,11 +24,24 @@ pub struct FiveTuple {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportKey {
     /// TCP: the port of each endpoint
-    Tcp { a_port: u16, b_port: u16 },
+    Tcp {
+        /// Port of endpoint `a`
+        a_port: u16,
+        /// Port of endpoint `b`
+        b_port: u16,
+    },
     /// UDP: the port of each endpoint
-    Udp { a_port: u16, b_port: u16 },
+    Udp {
+        /// Port of endpoint `a`
+        a_port: u16,
+        /// Port of endpoint `b`
+        b_port: u16,
+    },
     /// ICMP Echo (v4 or v6): the identifier, shared by requests and replies
-    IcmpEcho { identifier: u16 },
+    IcmpEcho {
+        /// Echo identifier, chosen by the sender of the request
+        identifier: u16,
+    },
     /// Any other protocol, or a packet without a transport header (e.g. a
     /// non-first fragment): addresses and protocol only
     Other(IpProtocol),

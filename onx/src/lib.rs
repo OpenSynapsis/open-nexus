@@ -14,16 +14,14 @@
 //! Currently in initial development (v0.0.x). Basic structure is in place,
 //! core features are being implemented.
 
-/// Core flow analysis module
+#![warn(missing_docs)]
+
 pub mod core;
 
-/// Packet capture module
 pub mod capture;
 
-/// Protocol decoding module
 pub mod protocols;
 
-/// Flow identification module
 pub mod flow;
 
 /// Export functionality module

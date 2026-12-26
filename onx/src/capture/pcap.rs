@@ -119,18 +119,24 @@ impl<R: Read> FusedIterator for PcapPacketIter<R> {}
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum PcapError {
+    /// The file could not be opened or read
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// The capture reader rejected the content of the file
     #[error("PCAP read error: {0}")]
     ReadError(#[from] pcap_file::PcapError),
 
+    /// The file is neither PCAP nor PCAPNG (unknown magic number)
     #[error("Unsupported file format")]
     UnsupportedFormat,
 
+    /// A PCAPNG packet refers to an interface that no Interface
+    /// Description Block describes
     #[error("Missing interface block for interface id {0}")]
     MissingInterface(u32),
 
+    /// The file ends in the middle of a packet
     #[error("File is truncated: it ends in the middle of a packet")]
     Truncated,
 }
@@ -262,7 +268,9 @@ impl<R: Read> PcapNgPacketIter<R> {
 
 /// Unified iterator over packets from any source
 pub enum AnyPacketIter<R: Read> {
+    /// Packets of a PCAP file
     Pcap(PcapPacketIter<R>),
+    /// Packets of a PCAPNG file
     PcapNg(PcapNgPacketIter<R>),
 }
 
@@ -279,8 +287,11 @@ impl<R: Read> Iterator for AnyPacketIter<R> {
 
 impl<R: Read> FusedIterator for AnyPacketIter<R> {}
 
+/// A capture file of either format, as detected by [`read_capture_file`]
 pub enum AnyPacketSource<R: Read> {
+    /// A PCAP file
     Pcap(PcapSource<R>),
+    /// A PCAPNG file
     PcapNg(PcapNgSource<R>),
 }
 

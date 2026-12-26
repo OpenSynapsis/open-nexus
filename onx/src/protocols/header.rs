@@ -22,14 +22,23 @@ use crate::protocols::{
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Header {
+    /// Ethernet II
     Ethernet(Ethernet),
+    /// IPv4, options included
     Ipv4(Ipv4),
+    /// IPv6 fixed header; extension headers are separate headers
     Ipv6(Ipv6),
+    /// IPv6 Fragment extension header
     Ipv6Fragment(Ipv6Fragment),
+    /// IPv6 Hop-by-Hop, Routing or Destination Options extension header
     Ipv6Extension(Ipv6Extension),
+    /// UDP
     Udp(Udp),
+    /// TCP, options included
     Tcp(Tcp),
+    /// ICMP for IPv4
     Icmpv4(Icmpv4),
+    /// ICMP for IPv6
     Icmpv6(Icmpv6),
 }
 
@@ -69,14 +78,23 @@ impl Header {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum HeaderKind {
+    /// Ethernet II
     Ethernet,
+    /// IPv4
     Ipv4,
+    /// IPv6 fixed header
     Ipv6,
+    /// IPv6 Fragment extension header
     Ipv6Fragment,
+    /// IPv6 extension header of the given kind
     Ipv6Extension(Ipv6ExtensionKind),
+    /// TCP
     Tcp,
+    /// UDP
     Udp,
+    /// ICMP for IPv4
     Icmpv4,
+    /// ICMP for IPv6
     Icmpv6,
 }
 
