@@ -4,6 +4,18 @@
 default:
     @just --list
 
+# Build the debug binary (target/debug/onx)
+build:
+    cargo build --workspace
+
+# Build the optimized binary (target/release/onx)
+release:
+    cargo build --workspace --release
+
+# Run onx with arguments, e.g. `just run packets stats tests/data/http.pcap`
+run *args:
+    cargo run --release -- {{args}}
+
 # Format the code
 fmt:
     cargo fmt --all
