@@ -5,7 +5,8 @@
 
 > Flow-based network packet capture and analysis
 
-⚠️ **Status**: Early development (v0.0.2) - Basic PCAP reading and CLI. API subject to change.
+⚠️ **Status**: Early development (v0.0.3) - PCAP/PCAPNG reading, packet decoding
+and flow keys. The API and the CLI change between releases until v0.1.0.
 
 ## What is Open Nexus?
 
@@ -15,17 +16,44 @@ magnitude faster.
 
 ### Key Concepts
 
+Available now:
+
+- **Packet decoding**: each packet becomes an ordered stack of typed headers,
+  outermost first, so tunnels decode like any other packet
+- **Flow keys**: a bidirectional 5-tuple computed from the innermost IP layer;
+  define your own key with a closure or a struct
+
+Planned:
+
 - **Flow-based indexing**: Group packets by connection (5-tuple or protocol definition)
 - **Fast search**: Query flows instantly instead of scanning packets
 - **Real-time analysis**: TUI interface for live traffic monitoring
 - **Multiple formats**: Works with PCAP, export flow-formatted logs or metrics (NetFlow, IPFIX, etc.)
+
+### Supported Protocols
+
+| Layer | Protocols |
+|---|---|
+| Capture files | PCAP, PCAPNG |
+| Link | Ethernet II |
+| Network | IPv4, IPv6 with extension headers (Hop-by-Hop, Routing, Destination Options, Fragment) |
+| Transport | TCP (ports, flags), UDP, ICMPv4 and ICMPv6 (type, code, Echo identifier) |
+| Tunnels | IP-in-IP and 4in6 (IP protocol 4), 6in4 and 6in6 (IP protocol 41) |
+
+IPv4 and TCP options are located but not parsed. Decoding stops at the end of
+the IP packet announced by its header: Ethernet padding is never decoded.
+
+Decoding stops at the first header that is not supported (e.g. ARP, IGMP,
+802.1Q VLAN tags) and records why. The packet keeps the headers decoded before
+it, and `onx packets stats` reports the reason. A non-first IP fragment ends
+decoding: its payload is the middle of a datagram, not a header.
 
 ### Roadmap
 
 This is an early development release. Expected milestones:
 
 - **v0.0.x** - Experimental development
-- **v0.1.0** - First usable release (Q4 2026)
+- **v0.1.0** - First usable release (2027)
 - **v1.0.0** - Stable API (TBD)
 
 ## Installation
@@ -51,8 +79,49 @@ onx --help
 onx capture --help
 ```
 
+Example output of `onx packets stats`:
+
+```
+Decoded 1000 packets
+
+Headers:
+  Ethernet                          1000
+  IPv4                               714
+  UDP                                682
+  IPv6                               196
+  TCP                                125
+  ...
+
+Not fully decoded:
+  unsupported EtherType: ARP          90
+  unsupported IP protocol: IGMP       31
+```
+
+### As a library
+
+Read a capture, decode each packet and compute its flow key: see the
+[crate documentation](https://docs.rs/open-nexus) for a complete example,
+and `FlowKeyExtractor` to define your own flow keys.
+
 ⚠️ The command-line interface is unstable during 0.0.x: commands may be renamed
 or reorganized between releases.
+
+## Development
+
+The tasks are in a [`justfile`](justfile) (install [`just`](https://github.com/casey/just)):
+
+```bash
+just check      # what every commit must pass: formatting, clippy, tests, docs
+just release    # build the optimized binary: target/release/onx
+just run packets stats capture.pcap   # build and run onx with arguments
+just doc-open   # build the API documentation and open it
+just            # list every task
+```
+
+The integration tests read sample captures from the Wireshark wiki, listed in
+[`tests/data/manifest.json`](tests/data/manifest.json). They are downloaded and
+checked (SHA-256) on the first `cargo test`, so the first run needs network
+access.
 
 ## License
 
