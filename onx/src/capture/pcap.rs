@@ -556,4 +556,85 @@ mod tests {
 
         assert!(matches!(result, Err(PcapError::UnsupportedFormat)));
     }
+
+    // Properties: whatever follows a valid file header, reading never
+    // panics, ends, and an error is the last item
+
+    mod properties {
+        use proptest::collection::vec;
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Upper bound on the items a file of `len` bytes can yield: every
+        /// packet record or block takes at least 12 bytes. Iterating past it
+        /// means the iterator does not end.
+        fn max_items(len: usize) -> usize {
+            len / 12 + 2
+        }
+
+        /// Read every item of `packets` (bounded) and check that iteration
+        /// ends and stops after the first error
+        fn check_reading<I>(packets: I, file_len: usize) -> Result<(), TestCaseError>
+        where
+            I: Iterator<Item = Result<RawPacket, PcapError>>,
+        {
+            let bound = max_items(file_len);
+            let items: Vec<_> = packets.take(bound + 1).collect();
+
+            prop_assert!(items.len() <= bound, "iteration did not end");
+            if let Some(first_error) = items.iter().position(Result::is_err) {
+                prop_assert_eq!(first_error, items.len() - 1, "items after an error");
+            }
+            Ok(())
+        }
+
+        /// Random bytes, up to 512
+        fn tail() -> impl Strategy<Value = Vec<u8>> {
+            vec(any::<u8>(), 0..512)
+        }
+
+        /// Up to 8 valid PCAP packet records of 0 to 64 bytes
+        fn pcap_records() -> impl Strategy<Value = Vec<u8>> {
+            vec(vec(any::<u8>(), 0..64), 0..8).prop_map(|packets| {
+                let mut bytes = Vec::new();
+                for data in packets {
+                    let len = u32::try_from(data.len()).unwrap();
+                    // Seconds, microseconds, captured length, original length
+                    for field in [0, 0, len, len] {
+                        bytes.extend_from_slice(&field.to_le_bytes());
+                    }
+                    bytes.extend_from_slice(&data);
+                }
+                bytes
+            })
+        }
+
+        /// Up to 8 Enhanced Packet Blocks, each on interface 0 (described)
+        /// or 1 (not described)
+        fn pcapng_packets() -> impl Strategy<Value = Vec<u8>> {
+            vec(prop_oneof![Just(0u32), Just(1)], 0..8)
+                .prop_map(|interfaces| interfaces.into_iter().flat_map(enhanced_packet).collect())
+        }
+
+        proptest! {
+            #[test]
+            fn reading_pcap_never_panics_and_ends(records in pcap_records(), tail in tail()) {
+                // Global header, valid records, then random bytes
+                let bytes = [pcap_bytes(0), records, tail].concat();
+                let source = PcapSource::new(&bytes[..]).unwrap();
+
+                check_reading(source.packets(), bytes.len())?;
+            }
+
+            #[test]
+            fn reading_pcapng_never_panics_and_ends(packets in pcapng_packets(), tail in tail()) {
+                // Section header, one interface, packet blocks, then random bytes
+                let bytes = [section_header(), ethernet_interface(), packets, tail].concat();
+                let source = PcapNgSource::new(&bytes[..]).unwrap();
+
+                check_reading(source.packets(), bytes.len())?;
+            }
+        }
+    }
 }
