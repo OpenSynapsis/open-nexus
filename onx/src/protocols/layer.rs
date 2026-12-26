@@ -49,6 +49,23 @@ impl IpHeader {
             IpHeader::V6(ipv6) => ipv6.next_header,
         }
     }
+
+    /// Returns the length of the IP packet announced by the header, in
+    /// bytes, from the start of this header: the IPv4 total length, or the
+    /// IPv6 fixed header plus its payload length (extension headers
+    /// included).
+    ///
+    /// Bytes of the frame past this length are not part of the packet
+    /// (e.g. Ethernet padding). The frame may also be shorter, if the
+    /// capture cut it. IPv6 jumbograms (payload length 0, real length in a
+    /// Hop-by-Hop option) are not supported: they cannot be carried by
+    /// Ethernet.
+    pub fn packet_len(&self) -> u32 {
+        match self {
+            IpHeader::V4(ipv4) => u32::from(ipv4.total_len),
+            IpHeader::V6(ipv6) => u32::from(ipv6.payload_len) + 40,
+        }
+    }
 }
 
 /// One IP layer of a packet: an IP header, the upper-layer protocol it
@@ -237,6 +254,28 @@ mod tests {
             IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1))
         );
         assert_eq!(v6.span(), Span::new(14, 40));
+    }
+
+    #[test]
+    fn ipv4_packet_len_is_the_total_length() {
+        // Header and payload: 20 + 20
+        assert_eq!(IpHeader::V4(ipv4()).packet_len(), 40);
+    }
+
+    #[test]
+    fn ipv6_packet_len_adds_the_fixed_header() {
+        // 40-byte fixed header + 8-byte payload
+        assert_eq!(IpHeader::V6(ipv6()).packet_len(), 48);
+    }
+
+    #[test]
+    fn ipv6_packet_len_does_not_overflow() {
+        let largest = Ipv6 {
+            payload_len: u16::MAX,
+            ..ipv6()
+        };
+
+        assert_eq!(IpHeader::V6(largest).packet_len(), 40 + 65535);
     }
 
     #[test]
